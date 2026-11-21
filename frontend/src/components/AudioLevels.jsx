@@ -101,7 +101,7 @@ export default function AudioLevels({ onToast }) {
           onChange={(e) => (e.target.checked ? start() : stop.current && stop.current())}
         />
         Send audio levels for the waveform
-        {running && <span className="level-meter" aria-hidden="true"><span style={{ width: `${Math.round(level * 100)}%` }} /></span>}
+        {running && <span className="level-meter" aria-hidden="true"><span style={{ transform: `scaleX(${level.toFixed(2)})` }} /></span>}
       </label>
       {!running && (
         <div className="row-tight">

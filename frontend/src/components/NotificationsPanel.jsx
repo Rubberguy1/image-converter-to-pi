@@ -24,7 +24,7 @@ export default function NotificationsPanel({ onToast }) {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 4000);
+    const t = setInterval(() => !document.hidden && load(), 4000);
     return () => clearInterval(t);
   }, [load]);
 

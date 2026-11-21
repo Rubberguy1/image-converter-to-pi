@@ -10,7 +10,7 @@ export default function PerfBadge() {
     let alive = true;
     const tick = () => api.perf().then((r) => alive && setP(r)).catch(() => {});
     tick();
-    const t = setInterval(tick, 2000);
+    const t = setInterval(() => !document.hidden && tick(), 2000);
     return () => {
       alive = false;
       clearInterval(t);

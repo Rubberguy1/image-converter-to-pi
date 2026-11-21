@@ -2,9 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
 import FrameThumb from "./FrameThumb.jsx";
 import NumInput from "./NumInput.jsx";
-import { EVENT_LABELS, PRESET_CLIPS, TRIGGER_EVENTS, anchorOffset, cleanClipName, newId } from "./spriteGeom.js";
-
-const OPS = ["<", "<=", ">", ">=", "==", "!="];
+import { PRESET_CLIPS, anchorOffset, cleanClipName } from "./spriteGeom.js";
 
 // A live player for one animation, drawn into the sprite's widget box. Any
 // children render beside the preview; the transport (play/scrub) sits below,
@@ -43,16 +41,21 @@ function ClipPlayer({ srcs, frames, clip, box, anchor, size = 96, controls = fal
     const loop = clip.loop !== false;
     const t0 = performance.now();
     let raf;
+    let last = -1;
     const tick = (now) => {
       const step = Math.floor(((now - t0) / 1000) * fps);
       const i = loop ? step % list.length : Math.min(list.length - 1, step);
-      setScrub(i);
-      drawFrame(i);
+      // Only on a frame change: re-rendering every card 60×/s starved the sheet canvas.
+      if (i !== last) {
+        last = i;
+        if (controls) setScrub(i);
+        drawFrame(i);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [srcs, frames, box, anchor, size, clip.fps, clip.loop, list.join(","), playing, playing ? 0 : scrub]);
+  }, [srcs, frames, box, anchor, size, controls, clip.fps, clip.loop, list.join(","), playing, playing ? 0 : scrub]);
 
   return (
     <div className="clip-player-box">
@@ -86,55 +89,15 @@ function ClipPlayer({ srcs, frames, clip, box, anchor, size = 96, controls = fal
   );
 }
 
-// One trigger rule inside an animation card.
-function TriggerRow({ t, onChange, onRemove }) {
-  const setParam = (p) => onChange({ params: { ...(t.params || {}), ...p } });
-  return (
-    <div className="trigger-row">
-      <div className="trigger-main">
-        <select value={t.event} onChange={(e) => onChange({ event: e.target.value })} aria-label="Event">
-          {TRIGGER_EVENTS.map((ev) => (
-            <option key={ev} value={ev}>{EVENT_LABELS[ev]}</option>
-          ))}
-        </select>
-        {t.event === "track" && (
-          <label className="inline-field">
-            for <NumInput min={1} max={60} value={t.params?.seconds ?? 6} onChange={(n) => setParam({ seconds: n })} /> s after a track starts
-          </label>
-        )}
-        {t.event === "value" && (
-          <div className="row3">
-            <input type="text" placeholder="value name" value={t.params?.name ?? ""} onChange={(e) => setParam({ name: e.target.value })} aria-label="Value name" />
-            <select value={t.params?.op ?? "<"} onChange={(e) => setParam({ op: e.target.value })} aria-label="Comparison">
-              {OPS.map((o) => <option key={o} value={o}>{o}</option>)}
-            </select>
-            <input type="text" placeholder="threshold" value={t.params?.value ?? ""} onChange={(e) => setParam({ value: e.target.value })} aria-label="Threshold" />
-          </div>
-        )}
-        {t.event === "time" && (
-          <div className="row2">
-            <label className="inline-field">from <input type="time" value={t.params?.from ?? "23:00"} onChange={(e) => setParam({ from: e.target.value })} /></label>
-            <label className="inline-field">to <input type="time" value={t.params?.to ?? "07:00"} onChange={(e) => setParam({ to: e.target.value })} /></label>
-          </div>
-        )}
-      </div>
-      <button className="tiny-x" onClick={onRemove} aria-label="Remove trigger">×</button>
-    </div>
-  );
-}
-
-// Animations: one card per clip with its own live preview, timing, frame
-// timeline, and the triggers that play it. The idle animation is the fallback.
+// Animations: one card per clip with its own live preview, timing and frame
+// timeline. Which animation plays for which event is chosen per placed sprite
+// in the scene editor, not here.
 export default function AnimationsPanel({
   clips,
   selClip,
   onSelectClip,
   onChangeClips,
   onRenameClip,
-  triggers,
-  onChangeTriggers,
-  idleClip,
-  onIdleChange,
   frames,
   srcs,
   box,
@@ -151,7 +114,6 @@ export default function AnimationsPanel({
   };
   const removeClip = (name) => {
     onChangeClips(clips.filter((c) => c.name !== name));
-    onChangeTriggers(triggers.filter((t) => t.clip !== name));
     if (selClip === name) onSelectClip(null);
   };
   const moveFrame = (c, i, dir) => {
@@ -161,25 +123,20 @@ export default function AnimationsPanel({
     [arr[i], arr[j]] = [arr[j], arr[i]];
     patch(c.name, { frames: arr });
   };
-  const addTrigger = (clipName, event) => {
-    const params = event === "track" ? { seconds: 6 } : event === "value" ? { name: "battery", op: "<", value: 20 } : event === "time" ? { from: "23:00", to: "07:00" } : {};
-    onChangeTriggers([...triggers, { id: newId(), event, clip: clipName, params }]);
-  };
   const unused = PRESET_CLIPS.filter((p) => !clips.some((c) => c.name === p));
 
   return (
     <div className="settings-section studio-anims">
       <h4>Animations</h4>
       <p className="field-hint">
-        Each animation plays for the events listed on its card. Priority: say › notification › new track › music › value › time;
-        the idle animation is the fallback. Select a card, then click frames on the sheet (Frames tool) to add them.
+        Select a card, then click frames on the sheet (Frames tool) or the strip below it to add them in play order.
+        Which animation plays for which event (idle, music, notifications…) is set on the sprite in the scene editor.
       </p>
 
       <div className="anim-cards">
         {clips.length === 0 && <p className="field-hint">No animations yet — add one below.</p>}
         {clips.map((c) => {
           const isSel = c.name === selClip;
-          const mine = triggers.filter((t) => t.clip === c.name);
           return (
             <div
               key={c.name}
@@ -199,8 +156,7 @@ export default function AnimationsPanel({
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => onRenameClip(c.name, e.target.value)}
                 />
-                {idleClip === c.name && <span className="badge-idle" title="Plays when nothing else is happening">idle</span>}
-                <span className="muted small nowrap">{c.frames.length}f · {mine.length} trig</span>
+                <span className="muted small nowrap">{c.frames.length}f · {c.fps} fps</span>
                 <button
                   className="tiny-x"
                   aria-label={`Delete animation ${c.name}`}
@@ -220,12 +176,6 @@ export default function AnimationsPanel({
                   <label className="checkbox inline nowrap">
                     <input type="checkbox" checked={c.loop !== false} onChange={(e) => patch(c.name, { loop: e.target.checked })} /> loop
                   </label>
-                  <label className="checkbox inline nowrap" title="Plays when nothing else is happening">
-                    <input type="radio" name="idle-clip" checked={idleClip === c.name} onChange={() => onIdleChange(c.name)} /> idle (default)
-                  </label>
-                  {!isSel && mine.length > 0 && (
-                    <span className="muted small">{mine.map((t) => EVENT_LABELS[t.event]).join(", ")}</span>
-                  )}
                 </div>
               </ClipPlayer>
 
@@ -256,26 +206,6 @@ export default function AnimationsPanel({
                     <button className="linklike" onClick={() => patch(c.name, { frames: [] })} disabled={!c.frames.length}>Clear</button>
                   </div>
 
-                  <h5>Plays when</h5>
-                  <div className="trigger-list">
-                    {mine.length === 0 && (
-                      <p className="field-hint">{idleClip === c.name ? "This is the idle animation — it plays whenever nothing else does." : "No triggers — this animation only plays if told to by name (e.g. /api/sprite/say with clip)."}</p>
-                    )}
-                    {mine.map((t) => (
-                      <TriggerRow
-                        key={t.id}
-                        t={t}
-                        onChange={(p) => onChangeTriggers(triggers.map((x) => (x.id === t.id ? { ...x, ...p } : x)))}
-                        onRemove={() => onChangeTriggers(triggers.filter((x) => x.id !== t.id))}
-                      />
-                    ))}
-                  </div>
-                  <div className="row-wrap">
-                    <span className="muted small">Add:</span>
-                    {TRIGGER_EVENTS.map((ev) => (
-                      <button key={ev} className="linklike" onClick={() => addTrigger(c.name, ev)}>{EVENT_LABELS[ev]}</button>
-                    ))}
-                  </div>
                 </div>
               )}
             </div>

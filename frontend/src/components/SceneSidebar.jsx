@@ -10,6 +10,7 @@ function layerLabel(w, media, sprites) {
     const s = (sprites || []).find((x) => x.id === w.config?.sprite_id);
     return s ? s.name : "sprite";
   }
+  if (w.type === "world") return "world";
   if (w.type === "text") return w.config?.text || "text";
   if (w.type === "value") return w.config?.name || "value";
   if (w.type === "music") return w.config?.disc ? "spinning disc" : "album art";

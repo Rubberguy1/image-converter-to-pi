@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
 import NumInput from "./NumInput.jsx";
-import { fitCount, newId, regionCells } from "./spriteGeom.js";
+import { fillChecker, fitCount, newId, regionCells, sizeCanvas } from "./spriteGeom.js";
 
 // Aseprite-style "Import Sprite Sheet": slice the sheet into a grid of tiles
 // from an origin, tile size, column/row counts and padding, numbered by rows
@@ -133,8 +133,7 @@ export default function SliceDialog({ src, sheetW, sheetH, initial, hasFrames, h
     const cv = prevRef.current;
     if (!cv || !src) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    cv.width = Math.max(1, Math.round(size.w * dpr));
-    cv.height = Math.max(1, Math.round(size.h * dpr));
+    sizeCanvas(cv, Math.max(1, Math.round(size.w * dpr)), Math.max(1, Math.round(size.h * dpr)));
     const ctx = cv.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
@@ -143,18 +142,7 @@ export default function SliceDialog({ src, sheetW, sheetH, initial, hasFrames, h
     const sw = sheetW * zoom;
     const sh = sheetH * zoom;
     // Checker behind the sheet only, so transparent pixels read as such.
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox, oy, sw, sh);
-    ctx.clip();
-    const cell = 8;
-    for (let y = Math.floor(oy / cell) * cell; y < oy + sh; y += cell) {
-      for (let x = Math.floor(ox / cell) * cell; x < ox + sw; x += cell) {
-        ctx.fillStyle = ((x / cell + y / cell) & 1) ? "#1e2432" : "#141824";
-        ctx.fillRect(x, y, cell, cell);
-      }
-    }
-    ctx.restore();
+    fillChecker(ctx, ox, oy, sw, sh, size.w, size.h);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(src, ox, oy, sw, sh);
     ctx.strokeStyle = "#2b3242";

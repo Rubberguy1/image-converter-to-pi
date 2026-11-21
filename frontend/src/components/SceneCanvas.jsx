@@ -8,7 +8,8 @@ const EDGES = ["n", "s", "w", "e"];
 // Tiles hold scaling art (aspect-lockable). Text widgets hold a text box that
 // the text wraps/clips within — resizing changes the box, never the font size.
 // Sprites are tiles too, but only ever at whole-number scales of their frame.
-const isTile = (w) => w.type === "image" || w.type === "music" || w.type === "sprite";
+// Worlds are tiles too: their box is the camera viewport.
+const isTile = (w) => w.type === "image" || w.type === "music" || w.type === "sprite" || w.type === "world";
 // Viewport image: the box is a fixed window; the interior image pans, the box
 // crops. Only image widgets in the non-scaling fit modes.
 const isWindowed = (w) => w.type === "image" && (w.config?.fit === "center" || w.config?.fit === "integer");
@@ -462,6 +463,8 @@ export default function SceneCanvas({ sc, cols, rows, music, media, sprites }) {
           style={{ backgroundSize: `calc(100% / ${cols}) calc(100% / ${rows})` }}
         />
         {sc.scene.widgets.map((w) => {
+          // Sprites living on a world are positioned by it, not by a box on the canvas.
+          if (w.type === "sprite" && sc.scene.widgets.some((x) => x.type === "world" && x.id === w.config?.world)) return null;
           const box = boxOf(w);
           const isSel = w.id === sc.selId;
           const bb = isSel ? bubbleBox(w) : null;

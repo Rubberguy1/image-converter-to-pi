@@ -19,7 +19,7 @@ _PATH = DATA_DIR / "scene.json"       # the active (currently shown) scene
 _SCENES_DIR = DATA_DIR / "scenes"     # saved, named scenes for reuse
 
 # Widget types the compositor knows how to draw.
-WIDGET_TYPES = {"clock", "text", "weather", "value", "image", "music", "nowplaying", "sprite"}
+WIDGET_TYPES = {"clock", "text", "weather", "value", "image", "music", "nowplaying", "sprite", "world"}
 
 
 @dataclass
@@ -56,6 +56,7 @@ def default_music() -> dict:
         "wave_color": "#FFFFFF",
         "wave_height": 0.35,     # fraction of the panel height the bars may reach
         "transition_ms": 800,    # crossfade in/out
+        "fps": 12,               # music-view frame rate (waveform / marquee / visualizer)
         "dim": 0.0,              # 0..0.8 darken the art so text/bars read better
     }
 

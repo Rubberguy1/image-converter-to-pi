@@ -8,6 +8,7 @@ created first or when the provider is swapped at runtime.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import time
 
@@ -15,8 +16,10 @@ from .base import MusicProvider, NowPlaying
 
 # If no push arrives within this window we treat playback as stopped, so the
 # panel clears even if the browser/extension vanishes without a final "paused".
-# The extension re-sends the current track every few seconds as a heartbeat.
-_STALE_SECONDS = 45.0
+# The extension is event-driven (it posts on track / play / pause changes and
+# tab close/navigate) plus a slow keepalive every ~5 minutes, so this must
+# comfortably exceed that interval.
+_STALE_SECONDS = 12 * 60.0
 
 
 class _Store:
@@ -37,6 +40,44 @@ class _Store:
 
 
 _store = _Store()
+
+# Wakes the poller immediately when a push arrives, so the panel reacts within
+# a tick instead of after the next poll. Created lazily on the running loop;
+# record() is called from a request handler on that same loop.
+_changed: asyncio.Event | None = None
+
+
+def _event() -> asyncio.Event:
+    global _changed
+    if _changed is None:
+        _changed = asyncio.Event()
+    return _changed
+
+
+async def wait_for_push(timeout: float) -> bool:
+    """Block until a push arrives (True) or `timeout` seconds pass (False)."""
+    ev = _event()
+    try:
+        await asyncio.wait_for(ev.wait(), timeout=timeout)
+        return True
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        ev.clear()
+
+
+def notify_push() -> None:
+    """Wake anything waiting in wait_for_push() (e.g. after the provider is
+    switched) without recording a new state."""
+    try:
+        _event().set()
+    except RuntimeError:
+        pass
+
+
+def push_age() -> float | None:
+    """Seconds since the last push, or None if nothing has been pushed."""
+    return None if _store._at == 0.0 else time.monotonic() - _store._at
 
 
 def record(
@@ -82,6 +123,10 @@ def record(
         np.art_bytes = prev.art_bytes
         np.art_url = prev.art_url
     _store.update(np)
+    try:
+        _event().set()
+    except RuntimeError:
+        pass  # no running loop (tests); the poller's timeout still catches it
 
 
 class PushProvider(MusicProvider):

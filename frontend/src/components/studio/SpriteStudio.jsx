@@ -351,8 +351,7 @@ export default function SpriteStudio({ sprites, onChanged, initialId, onToast, m
               <li><b>Import</b> a sheet (PNG with transparency is ideal). A sprite can hold several sheets — add more from its Sheets list.</li>
               <li><b>Slice</b> each sheet: origin, tile width/height, columns, rows, padding — like Aseprite's Import Sprite Sheet. Draw extra regions by hand for odd layouts.</li>
               <li>Build <b>animations</b> by clicking frames in play order; frames from every sheet share one numbering, so an animation can mix sheets.</li>
-              <li>On each animation, set <b>when it plays</b>: music, a notification, a new track, a value threshold, or a time of day.</li>
-              <li>Save, then place it from the scene editor's <b>Sprites</b> tab.</li>
+              <li>Save, then place it from the scene editor's <b>Sprites</b> tab — there you choose which animation plays for music, notifications, a new track, and so on.</li>
             </ol>
           </div>
         </div>
@@ -582,10 +581,6 @@ export default function SpriteStudio({ sprites, onChanged, initialId, onToast, m
             onSelectClip={(n) => { setSelClip(n); if (n) setTool("frames"); }}
             onChangeClips={(clips) => setField("clips", clips)}
             onRenameClip={renameClip}
-            triggers={draft.triggers}
-            onChangeTriggers={(t) => setField("triggers", t)}
-            idleClip={draft.idle_clip}
-            onIdleChange={(v) => setField("idle_clip", v)}
             frames={frames}
             srcs={srcs}
             box={box}

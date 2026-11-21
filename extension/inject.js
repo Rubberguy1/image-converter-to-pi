@@ -2,6 +2,11 @@
 // site's navigator.mediaSession — which content scripts, in their isolated
 // world, cannot see. Reports the current track to the content script via
 // window.postMessage. It never talks to the network itself.
+//
+// Event-driven: it reports when something actually changes — a media element
+// plays/pauses/ends, the site sets new Media Session metadata or playback
+// state, or the tab is hidden/shown — not on a timer. A slow local re-check
+// (no network) catches sites that mutate metadata in place.
 (function () {
   const TAG = "pixelpusher-nowplaying";
 
@@ -82,8 +87,9 @@
     }
   }
 
+  // --- reporting: only when the state actually changed ---
   let last = "";
-  function tick() {
+  function report(force) {
     let state;
     try {
       state = read();
@@ -91,16 +97,120 @@
       return;
     }
     const key = JSON.stringify(state);
-    // Post when playing (heartbeat) or whenever the state changes (incl. the
-    // playing→paused transition, so the panel can clear).
-    if (state.playing || key !== last) {
+    if (force || key !== last) {
       window.postMessage({ source: TAG, state }, "*");
     }
     last = key;
   }
 
-  setInterval(tick, 3000);
-  document.addEventListener("play", tick, true);
-  document.addEventListener("pause", tick, true);
-  tick();
+  // Events come in bursts (play fires several times, metadata + artwork are
+  // set a beat apart); coalesce them into one report.
+  let timer = null;
+  function schedule(delay) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      report(false);
+    }, delay == null ? 300 : delay);
+  }
+
+  // 1. Media element events (capture phase catches every player on the page).
+  for (const ev of ["play", "playing", "pause", "ended", "emptied", "loadedmetadata"]) {
+    document.addEventListener(ev, () => schedule(), true);
+  }
+
+  // 2. Media Session changes: sites assign navigator.mediaSession.metadata /
+  //    playbackState on every track change — hook the setters so we hear it
+  //    the instant it happens (no polling).
+  try {
+    const proto = Object.getPrototypeOf(navigator.mediaSession);
+    for (const prop of ["metadata", "playbackState"]) {
+      const desc = Object.getOwnPropertyDescriptor(proto, prop);
+      if (!desc || !desc.set) continue;
+      Object.defineProperty(proto, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set(v) {
+          desc.set.call(this, v);
+          schedule(400); // artwork often lands right after the title
+        },
+      });
+    }
+  } catch (e) {
+    /* hooks are best-effort; the events + safety check still work */
+  }
+
+  // 3. Tab shown/hidden, SPA navigations (YouTube), page unload.
+  document.addEventListener("visibilitychange", () => schedule());
+  window.addEventListener("yt-navigate-finish", () => schedule(800));
+  window.addEventListener("popstate", () => schedule(800));
+  window.addEventListener("pagehide", () => {
+    // Leaving the page: tell the worker this tab stopped so it can pick
+    // another tab (or clear the panel) without waiting for a timeout.
+    try {
+      window.postMessage({ source: TAG, state: { ...read(), playing: false } }, "*");
+    } catch (e) {
+      /* ignore */
+    }
+  });
+
+  // 4. Safety net for players that mutate metadata in place or never fire the
+  //    events above: a slow LOCAL re-read. It only posts when something changed,
+  //    so it costs no network traffic while a track plays.
+  setInterval(() => report(false), 10000);
+
+  report(true);
+
+  // ---- Web notifications → the panel ----
+  // Sites like Discord, Google Messages (Android texts), WhatsApp, Slack and
+  // Telegram raise desktop notifications through the Notification API. Wrap
+  // the constructor (and the service-worker variant pages sometimes call) so
+  // we see the title/body the moment one is shown, and hand it to the
+  // extension — which decides per site whether it goes to the panel.
+  function forwardNotification(title, opts) {
+    try {
+      const o = opts || {};
+      window.postMessage(
+        {
+          source: TAG,
+          notification: {
+            title: String(title || ""),
+            body: String(o.body || ""),
+            icon: String(o.icon || ""),
+            tag: String(o.tag || ""),
+            host: location.hostname,
+          },
+        },
+        "*"
+      );
+    } catch (e) {
+      /* ignore */
+    }
+  }
+  try {
+    const Native = window.Notification;
+    if (typeof Native === "function") {
+      const Wrapped = function (title, opts) {
+        forwardNotification(title, opts);
+        return new Native(title, opts);
+      };
+      Wrapped.prototype = Native.prototype;
+      // Keep static members (permission, requestPermission) working.
+      for (const k of ["permission", "maxActions"]) {
+        Object.defineProperty(Wrapped, k, { get: () => Native[k] });
+      }
+      Wrapped.requestPermission = (...a) => Native.requestPermission(...a);
+      window.Notification = Wrapped;
+    }
+    if (window.ServiceWorkerRegistration && ServiceWorkerRegistration.prototype.showNotification) {
+      const orig = ServiceWorkerRegistration.prototype.showNotification;
+      ServiceWorkerRegistration.prototype.showNotification = function (title, opts) {
+        forwardNotification(title, opts);
+        return orig.call(this, title, opts);
+      };
+    }
+  } catch (e) {
+    /* best-effort */
+  }
 })();

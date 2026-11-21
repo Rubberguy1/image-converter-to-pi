@@ -6,6 +6,7 @@ import PanelLayout from "./PanelLayout.jsx";
 import UpdatesPanel from "./UpdatesPanel.jsx";
 import NotificationsPanel from "./NotificationsPanel.jsx";
 import GameServersPanel from "./GameServersPanel.jsx";
+import DiscordPanel from "./DiscordPanel.jsx";
 
 // Secret fields are write-only: the backend never returns their value, only a
 // "<field>_set" flag. Leaving one blank keeps the existing value.
@@ -170,6 +171,11 @@ const TABS = [
     sections: [], // custom content (GameServersPanel)
   },
   {
+    id: "discord",
+    label: "Discord",
+    sections: [], // custom content (DiscordPanel)
+  },
+  {
     id: "updates",
     label: "Updates",
     sections: [], // custom content (UpdatesPanel)
@@ -312,6 +318,7 @@ export default function SettingsModal({ onClose, onSaved, onToast, asPage = fals
             {tab === "notifications" && <NotificationsPanel onToast={onToast} />}
 
             {tab === "gameservers" && <GameServersPanel onToast={onToast} />}
+            {tab === "discord" && <DiscordPanel onToast={onToast} />}
 
             {tab === "updates" && <UpdatesPanel onToast={onToast} />}
 

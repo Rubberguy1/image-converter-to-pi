@@ -90,6 +90,36 @@ export function anchorOffset(anchor, bw, bh, fw, fh) {
 // Apply the sprite's transparency rule client-side so previews match the
 // panel: "auto" keys the top-left pixel when the sheet has no alpha; a hex
 // colour keys that colour; "none" leaves it alone.
+// Transparency checker behind a sheet, drawn as one pattern fill clipped to the
+// visible view (tile-by-tile over a zoomed sheet was millions of fillRects).
+let checkerTile = null;
+export function fillChecker(ctx, x, y, w, h, viewW, viewH) {
+  const x0 = Math.max(0, x);
+  const y0 = Math.max(0, y);
+  const x1 = Math.min(viewW, x + w);
+  const y1 = Math.min(viewH, y + h);
+  if (x1 <= x0 || y1 <= y0) return;
+  if (!checkerTile) {
+    checkerTile = document.createElement("canvas");
+    checkerTile.width = checkerTile.height = 16;
+    const g = checkerTile.getContext("2d");
+    g.fillStyle = "#141824";
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = "#1e2432";
+    g.fillRect(8, 0, 8, 8);
+    g.fillRect(0, 8, 8, 8);
+  }
+  ctx.fillStyle = ctx.createPattern(checkerTile, "repeat");
+  ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+}
+
+// Resize a canvas backing store only when it actually changes (assigning
+// width/height reallocates and clears it, even to the same value).
+export function sizeCanvas(cv, w, h) {
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+}
+
 export function keyedCanvas(img, transparent) {
   const c = document.createElement("canvas");
   c.width = img.naturalWidth;

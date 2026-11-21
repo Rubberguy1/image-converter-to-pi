@@ -26,13 +26,14 @@ from . import settings_store
 from .api import router as api_router
 from .config import FRONTEND_DIST, serve_frontend, settings
 from .display import Player
-from .integrations import GameServerMonitor, WledSync
+from .integrations import DiscordBridge, GameServerMonitor, WledSync
 from .library import LibraryStore
 from .matrix import create_matrix
 from .music import MusicPoller
 from .notifications import NotificationManager
 from .scene import SceneRunner
 from .sprites import SpriteStore
+from .world import WorldStore
 
 logging.basicConfig(
     level=logging.INFO,
@@ -60,13 +61,16 @@ async def lifespan(app: FastAPI):
     wled = WledSync(player, settings)
     await wled.start()
     sprites = SpriteStore()
-    scene = SceneRunner(player, library, settings, music=poller, sprites=sprites)
+    worlds = WorldStore()
+    scene = SceneRunner(player, library, settings, music=poller, sprites=sprites, worlds=worlds)
     await scene.start()
     notifications = NotificationManager(player, settings)
     scene.attach_notifications(notifications)
     await notifications.start()
     gameservers = GameServerMonitor(notifications)
     await gameservers.start()
+    discord_bridge = DiscordBridge(notifications)
+    await discord_bridge.start()
 
     app.state.matrix = matrix
     app.state.player = player
@@ -75,13 +79,16 @@ async def lifespan(app: FastAPI):
     app.state.wled = wled
     app.state.scene = scene
     app.state.sprites = sprites
+    app.state.worlds = worlds
     app.state.notifications = notifications
     app.state.gameservers = gameservers
+    app.state.discord = discord_bridge
     log.info("Pixel Pusher ready (matrix backend=%s)", matrix.backend)
 
     try:
         yield
     finally:
+        await discord_bridge.stop()
         await gameservers.stop()
         await notifications.stop()
         await scene.stop()

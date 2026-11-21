@@ -3,12 +3,10 @@ import Icon from "./Icon.jsx";
 import RangeInput from "./RangeInput.jsx";
 import { api } from "../api.js";
 import CropModal from "./CropModal.jsx";
-import { SPRITE_BUBBLE_DEFAULTS, SPRITE_PRESENCE_DEFAULTS } from "../hooks/useScene.js";
+import { NPC_BRAIN_DEFAULTS, SPRITE_BUBBLE_DEFAULTS, SPRITE_PRESENCE_DEFAULTS, seedTriggers } from "../hooks/useScene.js";
 import NumInput from "./studio/NumInput.jsx";
-
-const EVENT_SHORT = {
-  say: "say", notification: "notification", track: "new track", music: "music", value: "value", time: "time",
-};
+import TriggerRow, { defaultParams } from "./studio/TriggerRow.jsx";
+import { EVENT_LABELS, TRIGGER_EVENTS, newId } from "./studio/spriteGeom.js";
 
 export const MUSIC_PROVIDERS = [
   { v: "browser", l: "Browser" },
@@ -20,7 +18,7 @@ export const MUSIC_PROVIDERS = [
 
 // Left-pane controls for the scene: background, add widgets, per-widget config,
 // weather location, and save/enable. Shares state via the `sc` scene hook object.
-export default function SceneControls({ sc, cols, rows, media, music, fonts, sprites, onOpenStudio }) {
+export default function SceneControls({ sc, cols, rows, media, music, fonts, sprites, worlds, onOpenStudio }) {
   const [weather, setWeather] = useState({ lat: 0, lon: 0, unit: "fahrenheit" });
   const [cropWidget, setCropWidget] = useState(null);
   const [sceneName, setSceneName] = useState("");
@@ -37,6 +35,10 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
 
   const { scene } = sc;
   const sel = scene.widgets.find((w) => w.id === sc.selId) || null;
+  // World widgets in this scene, and whether the selection is a sprite living on one (an NPC).
+  const worldWidgets = scene.widgets.filter((w) => w.type === "world");
+  const worldOf = (ww) => (worlds || []).find((x) => x.id === ww?.config?.world_id) || null;
+  const npcWorld = sel?.type === "sprite" ? worldWidgets.find((w) => w.id === sel.config?.world) || null : null;
   const fontList = fonts && fonts.length ? fonts : [{ name: "5x7", height: 7 }];
   const selFontH = (fontList.find((f) => f.name === (sel?.config?.font || "5x7")) || {}).height || 7;
 
@@ -109,6 +111,11 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
           onChange={(v) => sc.updateMusic({ wave_height: v })} />
         <Slider label="Dim art" value={scene.music?.dim ?? 0} min={0} max={0.8}
           onChange={(v) => sc.updateMusic({ dim: v })} />
+        <div className="control">
+          <label>Frame rate (fps)</label>
+          <NumInput min={2} max={30} value={scene.music?.fps ?? 12} onChange={(n) => sc.updateMusic({ fps: n })} aria-label="music view fps" />
+          <p className="field-hint">How often the waveform, scrolling title and visualizer redraw. Lower it if the panel flickers on a busy Pi; 8–12 looks smooth.</p>
+        </div>
         <label className="checkbox" title="Render the music view in the editor even with nothing playing">
           <input type="checkbox" checked={Boolean(sc.musicPreview)} onChange={(e) => sc.setMusicPreview(e.target.checked)} />
           Preview music mode in the editor
@@ -174,6 +181,48 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
       {sel && (
         <div className="settings-section">
           <h4>{sel.type} widget</h4>
+          {sel.type === "world" && (() => {
+            const wd = worldOf(sel);
+            const npcs = scene.widgets.filter((w) => w.type === "sprite" && w.config?.world === sel.id);
+            const nameOf = (w) => (sprites || []).find((s) => s.id === w.config?.sprite_id)?.name || "sprite";
+            return (
+              <>
+                <div className="control">
+                  <label>World</label>
+                  <select value={sel.config.world_id || ""} onChange={(e) => sc.updateConfig(sel.id, { world_id: e.target.value || null })}>
+                    <option value="">— pick —</option>
+                    {(worlds || []).map((w) => <option key={w.id} value={w.id}>{w.name} ({w.w}×{w.h})</option>)}
+                  </select>
+                  {wd && (
+                    <p className="field-hint">
+                      {wd.view === "side" ? "Side view" : "Top-down"}{wd.wrap_x || wd.wrap_y ? `, loops ${[wd.wrap_x && "sideways", wd.wrap_y && "vertically"].filter(Boolean).join(" and ")}` : ""}.
+                      {" "}Spots: {wd.spots.length ? wd.spots.join(", ") : "none"} · spawns: {wd.spawns.length ? wd.spawns.join(", ") : "none"}.
+                    </p>
+                  )}
+                </div>
+                <div className="control">
+                  <label>Star (camera follows, talks to you)</label>
+                  <select value={sel.config.star || ""} onChange={(e) => sc.updateConfig(sel.id, { star: e.target.value })}>
+                    <option value="">{npcs.length ? `First on the world (${nameOf(npcs[0])})` : "— no sprites on this world yet —"}</option>
+                    {npcs.map((w) => <option key={w.id} value={w.id}>{nameOf(w)}</option>)}
+                  </select>
+                  <p className="field-hint">Put sprites here by selecting one and setting <b>On world</b>. Only the star shows notifications and "say" bubbles; the others react silently.</p>
+                </div>
+                <div className="control">
+                  <label>Camera smoothing <span className="val">{Math.round((sel.config.smoothing ?? 0.15) * 100)}%</span></label>
+                  <RangeInput min={0.02} max={1} step={0.01} value={sel.config.smoothing ?? 0.15}
+                    onChange={(e) => sc.updateConfig(sel.id, { smoothing: Number(e.target.value) })} aria-label="Camera smoothing" />
+                </div>
+                <div className="control">
+                  <label>Viewport (w × h)</label>
+                  <div className="row2">
+                    <NumInput min={8} max={cols} value={sel.config.w || cols} onChange={(n) => sc.updateConfig(sel.id, { w: n })} aria-label="viewport width" />
+                    <NumInput min={8} max={rows} value={sel.config.h || rows} onChange={(n) => sc.updateConfig(sel.id, { h: n })} aria-label="viewport height" />
+                  </div>
+                </div>
+              </>
+            );
+          })()}
           {sel.type === "clock" && (
             <div className="control">
               <label>Format</label>
@@ -397,8 +446,13 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
             };
             const pickSprite = (id) => {
               const next = (sprites || []).find((s) => s.id === id) || null;
-              sc.updateConfig(sel.id, { sprite_id: id || null, ...sizeFor(scale, next) });
+              // Keep the widget's rules if it already has some; otherwise seed from the sprite.
+              const seeded = Array.isArray(sel.config.triggers) ? {} : seedTriggers(next);
+              sc.updateConfig(sel.id, { sprite_id: id || null, ...sizeFor(scale, next), ...seeded });
             };
+            const triggers = Array.isArray(sel.config.triggers) ? sel.config.triggers : seedTriggers(sp).triggers;
+            const idleClip = sel.config.idle_clip || seedTriggers(sp).idle_clip;
+            const setTriggers = (list) => sc.updateConfig(sel.id, { triggers: list });
             const say = async () => {
               try {
                 const r = await api.spriteSay({ text: sayText, widget_id: sel.id, duration: 5 });
@@ -438,21 +492,89 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                     </label>
                   </div>
                 </div>
+                <div className="control">
+                  <label>On world</label>
+                  <select value={npcWorld ? npcWorld.id : ""} onChange={(e) => sc.updateConfig(sel.id, { world: e.target.value || null })}>
+                    <option value="">None — place freely on the panel</option>
+                    {worldWidgets.map((w) => <option key={w.id} value={w.id}>{worldOf(w)?.name || "world"}</option>)}
+                  </select>
+                  {!worldWidgets.length && <p className="field-hint">Add a world from the <b>Worlds</b> tab to let sprites walk around on a map.</p>}
+                </div>
+                {npcWorld && (() => {
+                  const wd = worldOf(npcWorld);
+                  const brain = { ...NPC_BRAIN_DEFAULTS, ...(sel.config.brain || {}) };
+                  const wander = { ...NPC_BRAIN_DEFAULTS.wander, ...(brain.wander || {}) };
+                  const setBrain = (p) => sc.updateConfig(sel.id, { brain: { ...brain, ...p } });
+                  return (
+                    <>
+                      <div className="control">
+                        <label>Starts at</label>
+                        <select value={sel.config.spawn || ""} onChange={(e) => sc.updateConfig(sel.id, { spawn: e.target.value })}>
+                          <option value="">First spawn point</option>
+                          {(wd?.spawns || []).map((n) => <option key={`s-${n}`} value={n}>{n} (spawn)</option>)}
+                          {(wd?.spots || []).map((n) => <option key={`p-${n}`} value={n}>{n} (spot)</option>)}
+                        </select>
+                      </div>
+                      <div className="control">
+                        <label>Behaviour</label>
+                        <select value={brain.base} onChange={(e) => setBrain({ base: e.target.value })}>
+                          <option value="wander">Wander around</option>
+                          <option value="stand">Stand still</option>
+                        </select>
+                      </div>
+                      {brain.base === "wander" && (
+                        <div className="control">
+                          <label>Wander range (tiles) · speed (px/s)</label>
+                          <div className="row2">
+                            <NumInput min={1} max={20} value={wander.radius} onChange={(n) => setBrain({ wander: { ...wander, radius: n } })} aria-label="wander range" />
+                            <NumInput min={4} max={64} value={brain.speed} onChange={(n) => setBrain({ speed: n })} aria-label="walking speed" />
+                          </div>
+                          <p className="field-hint">
+                            Walks with its <code>walk</code> animation{wd?.view === "side" ? "" : <> (or <code>walk_side</code>, <code>walk_up</code>, <code>walk_down</code> if it has them)</>}.
+                            Music, notifications, new tracks and "say" make it stop and play that animation.
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {sp && (
-                  <div className="control">
-                    <label>Animations &amp; triggers</label>
-                    <ul className="trigger-summary">
-                      <li><span className="muted">idle</span> → {sp.idle_clip || "idle"}</li>
-                      {(sp.triggers || []).map((t) => (
-                        <li key={t.id}>
-                          <span className="muted">{EVENT_SHORT[t.event] || t.event}</span> → {t.clip || <em className="muted">fallback</em>}
-                        </li>
+                  <>
+                    <h4 className="sub">Animations &amp; triggers</h4>
+                    <p className="field-hint">
+                      Which of this sprite's animations plays for each event. Checked in this order: say › notification › new track › music › value › time.
+                    </p>
+                    <div className="control">
+                      <label>Idle (when nothing is happening)</label>
+                      <select value={idleClip} onChange={(e) => sc.updateConfig(sel.id, { idle_clip: e.target.value })}>
+                        {clipNames.map((n) => <option key={n} value={n}>{n}</option>)}
+                        {!clipNames.includes(idleClip) && <option value={idleClip}>{idleClip}</option>}
+                      </select>
+                    </div>
+                    <div className="trigger-list">
+                      {triggers.length === 0 && <p className="field-hint">No triggers — the sprite just idles.</p>}
+                      {triggers.map((t) => (
+                        <TriggerRow
+                          key={t.id}
+                          t={t}
+                          clips={clipNames}
+                          onChange={(p) => setTriggers(triggers.map((x) => (x.id === t.id ? { ...x, ...p } : x)))}
+                          onRemove={() => setTriggers(triggers.filter((x) => x.id !== t.id))}
+                        />
                       ))}
-                    </ul>
+                    </div>
+                    <div className="row-wrap">
+                      <span className="muted small">Add:</span>
+                      {TRIGGER_EVENTS.map((ev) => (
+                        <button key={ev} className="linklike" onClick={() => setTriggers([...triggers, { id: newId(), event: ev, clip: "", params: defaultParams(ev) }])}>
+                          {EVENT_LABELS[ev]}
+                        </button>
+                      ))}
+                    </div>
                     <button onClick={() => onOpenStudio && onOpenStudio(sp.id)}>
-                      <Icon name="edit" size={14} /> Edit in Sprite Studio
+                      <Icon name="edit" size={14} /> Edit animations in Sprite Studio
                     </button>
-                  </div>
+                  </>
                 )}
 
                 <h4 className="sub">Speech bubble</h4>
@@ -574,6 +696,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                   </>
                 )}
 
+                {!npcWorld && (<>
                 <h4 className="sub">Presence</h4>
                 <div className="control">
                   <label>On the panel</label>
@@ -581,6 +704,17 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                     <option value="always">Always on screen</option>
                     <option value="on_events">Leave when idle, come back for events</option>
                   </select>
+                </div>
+                <div className="control">
+                  <label>In music mode</label>
+                  <select value={presence.music || "events"} onChange={(e) => setPresence({ music: e.target.value })}>
+                    <option value="events">Hidden behind the art, pops over for events</option>
+                    <option value="always">Always on top of the music view</option>
+                    <option value="hide">Hide with the scene</option>
+                  </select>
+                  <p className="field-hint">
+                    "Pops over" uses the exit/enter direction and animations below, even for a sprite that normally stays on screen. It returns to the scene when music mode ends.
+                  </p>
                 </div>
                 {presence.mode === "on_events" && (
                   <>
@@ -628,6 +762,8 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                   </>
                 )}
 
+                </>)}
+
                 <h4 className="sub">Try it on the panel</h4>
                 <div className="control">
                   <div className="row2">
@@ -644,7 +780,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
             );
           })()}
 
-          <div className="control">
+          {!npcWorld && (<div className="control">
             <label>Position (x, y)</label>
             <div className="row2">
               <input
@@ -662,8 +798,8 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                 onChange={(e) => sc.updateWidget(sel.id, { y: Number(e.target.value) })}
               />
             </div>
-          </div>
-          {sel.type !== "image" && sel.type !== "music" && sel.type !== "sprite" && (
+          </div>)}
+          {sel.type !== "image" && sel.type !== "music" && sel.type !== "sprite" && sel.type !== "world" && (
             <>
               <div className="control">
                 <label>Text box (w × h)</label>

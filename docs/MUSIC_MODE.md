@@ -61,3 +61,38 @@ frequency bands to the backend several times a second:
 | POST | `/api/music-mode` `{enabled}` | Toggle the active scene's music mode (persisted) |
 | POST | `/api/music/levels` `{bands: [...]}` | Live audio levels for the waveform |
 | POST | `/api/scene/preview?music=1` | Render the music view of a (possibly unsaved) scene |
+
+## Performance and flicker
+
+Rendering a music-mode frame is cheap: under 2 ms at 64×64 on a PC with every
+option on (cover + scrolling title + waveform ≈ 0.7 ms, visualizer ≈ 1.6 ms), so
+expect roughly 10–25 ms on a Pi 3. What matters more is *how often* and *how
+evenly* frames go out:
+
+- **Frame rate** (scene controls ▸ Music mode ▸ Frame rate, default 12 fps) caps
+  how often the waveform, marquee and visualizer redraw. The crossfade runs at
+  least 20 fps for smoothness. Static views push nothing: identical frames are
+  skipped, so a still cover with no title costs the matrix nothing.
+- **Fixed-rate pacing.** The compositor sleeps until the next deadline instead
+  of a full interval after each render, so a slow tick (a preview request, the
+  first render of a new track's art) doesn't stretch the period and then let
+  the animation race to catch up.
+- **No fade pulsing.** The fullscreen art layer is kept per track; if the
+  album-art cache is cold for a moment (the editor previewing at another size,
+  a music widget), the view keeps its last frame instead of fading out and in.
+
+If the LEDs themselves flicker (a shimmer in brightness, not our animation),
+the matrix refresh thread is being starved. On the Pi:
+
+1. `isolcpus=3` in `/boot/firmware/cmdline.txt` (or `/boot/cmdline.txt`) and
+   reboot — the display driver gets a core to itself. See PI_SETUP.md.
+2. Settings ▸ Panel: **Refresh limit** (`MATRIX_LIMIT_REFRESH_RATE_HZ`, e.g. 120)
+   so the refresh stays constant under load instead of wobbling with CPU use.
+3. Lower **PWM bits** to 8–9 and/or raise **PWM LSB ns** (see the flicker recipe
+   in PI_SETUP.md); fewer colour steps = a faster, steadier refresh.
+4. Lower the music-mode frame rate to 8–10 and prefer *Cover* over *Spinning
+   disc* on a Pi 3 (the disc animates every frame).
+
+In the browser emulator, "full speed then slow" is usually the emulator's own
+JPEG/WebSocket stream lagging, not the compositor — the live mirror in the app
+is a better judge.

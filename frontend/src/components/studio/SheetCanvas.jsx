@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
-import { newId, regionBounds } from "./spriteGeom.js";
+import { fillChecker, newId, regionBounds, regionCells, sizeCanvas } from "./spriteGeom.js";
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 32;
@@ -182,7 +182,7 @@ export default function SheetCanvas({
     const h = handleAt(sx, sy);
     if (h) {
       const r = regions.find((x) => x.id === selRegionId);
-      drag.current = { kind: "resize", handle: h, start: { ...r }, bounds: regionBounds(r) };
+      drag.current = { kind: "resize", id: r.id, handle: h, start: { ...r }, bounds: regionBounds(r) };
       cv.setPointerCapture(e.pointerId);
       return;
     }
@@ -217,10 +217,13 @@ export default function SheetCanvas({
     } else if (d.kind === "move") {
       const nx = Math.round(d.rx + (wx - d.wx));
       const ny = Math.round(d.ry + (wy - d.wy));
-      onChangeRegion(d.id, {
+      // Kept local while dragging and committed on release, so the whole
+      // studio (frame strip, previews) doesn't re-render on every move.
+      d.patch = {
         x: Math.max(0, Math.min(sheetW - 1, nx)),
         y: Math.max(0, Math.min(sheetH - 1, ny)),
-      });
+      };
+      requestDraw();
     } else if (d.kind === "resize") {
       // Resize the single cell size (w/h); the repeat grid follows. Corner
       // handles on the outer bounds map back to a per-cell size.
@@ -245,11 +248,12 @@ export default function SheetCanvas({
       const patch = { w, h };
       if (d.handle.includes("w")) patch.x = Math.max(0, right - (cols * w + (cols - 1) * gx));
       if (d.handle.includes("n")) patch.y = Math.max(0, bottom - (rows * h + (rows - 1) * gy));
-      onChangeRegion(s.id, patch);
+      d.patch = patch;
+      requestDraw();
     } else if (d.kind === "new") {
       d.cur = { x: Math.floor(wx), y: Math.floor(wy) };
       setHover(null);
-      draw(); // live rubber band
+      requestDraw(); // live rubber band
     }
   };
 
@@ -261,6 +265,7 @@ export default function SheetCanvas({
     } catch {
       /* ignore */
     }
+    if (d && d.patch) onChangeRegion(d.id, d.patch);
     if (d && d.kind === "new" && d.cur) {
       const x0 = Math.max(0, Math.min(d.wx, d.cur.x));
       const y0 = Math.max(0, Math.min(d.wy, d.cur.y));
@@ -281,7 +286,7 @@ export default function SheetCanvas({
         });
       }
     }
-    draw();
+    requestDraw();
   };
 
   const onKeyDown = (e) => {
@@ -310,30 +315,28 @@ export default function SheetCanvas({
   const draw = useCallback(() => {
     const cv = cvRef.current;
     if (!cv) return;
-    const { zoom: z, pan: p, regions: rs, selRegionId: sel, tool: t, size: s, frames: fr } = stateRef.current;
-    cv.width = Math.max(1, Math.round(s.w * dpr));
-    cv.height = Math.max(1, Math.round(s.h * dpr));
+    const { zoom: z, pan: p, selRegionId: sel, tool: t, size: s } = stateRef.current;
+    let { regions: rs, frames: fr } = stateRef.current;
+    // A region being moved/resized is drawn from the live drag patch.
+    const dp = drag.current?.patch ? drag.current : null;
+    if (dp) {
+      rs = rs.map((r) => (r.id === dp.id ? { ...r, ...dp.patch } : r));
+      const cells = regionCells(rs.find((r) => r.id === dp.id) || {});
+      let k = 0;
+      fr = fr.map((f) => (f.region === dp.id ? { ...f, ...cells[k++] } : f));
+    }
+    sizeCanvas(cv, Math.max(1, Math.round(s.w * dpr)), Math.max(1, Math.round(s.h * dpr)));
     const ctx = cv.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, s.w, s.h);
 
     const S = (x, y) => [(x - p.x) * z, (y - p.y) * z];
+    const offView = (x0, y0, w, h, m = 0) => x0 + w < -m || y0 + h < -m || x0 > s.w + m || y0 > s.h + m;
     // Sheet backdrop (checker) + image.
     const [ox, oy] = S(0, 0);
     const sw = sheetW * z;
     const sh = sheetH * z;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox, oy, sw, sh);
-    ctx.clip();
-    const cell = 8;
-    for (let y = Math.floor(oy / cell) * cell; y < oy + sh; y += cell) {
-      for (let x = Math.floor(ox / cell) * cell; x < ox + sw; x += cell) {
-        ctx.fillStyle = ((x / cell + y / cell) & 1) ? "#1e2432" : "#141824";
-        ctx.fillRect(x, y, cell, cell);
-      }
-    }
-    ctx.restore();
+    fillChecker(ctx, ox, oy, sw, sh, s.w, s.h);
     if (src) {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(src, ox, oy, sw, sh);
@@ -346,12 +349,15 @@ export default function SheetCanvas({
     if (z >= 8) {
       ctx.strokeStyle = "rgba(139,147,166,0.15)";
       ctx.beginPath();
-      for (let x = 0; x <= sheetW; x++) {
+      // Only the lines inside the view.
+      const xEnd = Math.min(sheetW, Math.ceil(p.x + s.w / z));
+      const yEnd = Math.min(sheetH, Math.ceil(p.y + s.h / z));
+      for (let x = Math.max(0, Math.floor(p.x)); x <= xEnd; x++) {
         const [gx] = S(x, 0);
         ctx.moveTo(Math.round(gx) + 0.5, oy);
         ctx.lineTo(Math.round(gx) + 0.5, oy + sh);
       }
-      for (let y = 0; y <= sheetH; y++) {
+      for (let y = Math.max(0, Math.floor(p.y)); y <= yEnd; y++) {
         const [, gy] = S(0, y);
         ctx.moveTo(ox, Math.round(gy) + 0.5);
         ctx.lineTo(ox + sw, Math.round(gy) + 0.5);
@@ -371,6 +377,7 @@ export default function SheetCanvas({
       const [x0, y0] = S(f.x, f.y);
       const w = f.w * z;
       const h = f.h * z;
+      if (offView(x0, y0, w, h)) continue;
       const marked = inClip.has(f.index);
       const isHover = hover === f.index && t === "frames";
       ctx.strokeStyle = marked ? ACCENT : isHover ? GREEN : MUTED;
@@ -390,6 +397,7 @@ export default function SheetCanvas({
     for (const r of rs) {
       const b = regionBounds(r);
       const [x0, y0] = S(b.x, b.y);
+      if (offView(x0, y0, b.w * z, b.h * z, 16)) continue; // margin keeps the name label + handles
       const isSel = r.id === sel;
       ctx.strokeStyle = isSel ? ACCENT : "rgba(243,239,228,0.55)";
       ctx.lineWidth = isSel ? 2 : 1;
@@ -435,9 +443,26 @@ export default function SheetCanvas({
     }
   }, [src, sheetW, sheetH, clipFrames, hover, dpr]);
 
+  // Coalesce redraws to one per display frame (wheel/pointer events can fire
+  // many times per frame); the frame always runs the latest draw.
+  const drawRef = useRef(draw);
+  drawRef.current = draw;
+  const rafRef = useRef(0);
+  const requestDraw = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      drawRef.current();
+    });
+  }, []);
+  useEffect(() => () => {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0; // StrictMode remounts: a stale id would block every later draw
+  }, []);
+
   useEffect(() => {
-    draw();
-  }, [draw, zoom, pan, regions, allFrames, sheetId, selRegionId, tool, size, clipFrames, hover, src]);
+    requestDraw();
+  }, [draw, zoom, pan, regions, allFrames, sheetId, selRegionId, tool, size, clipFrames, hover, src, requestDraw]);
 
   const cursor = drag.current?.kind === "pan" || space ? "grabbing" : tool === "frames" ? "pointer" : "crosshair";
 

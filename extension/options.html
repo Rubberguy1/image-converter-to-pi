@@ -13,6 +13,19 @@
       }
       h1 { font-size: 1.1rem; }
       label { display: block; margin: 14px 0 4px; font-size: 0.85rem; }
+      textarea {
+        width: 100%;
+        min-height: 110px;
+        padding: 8px;
+        border-radius: 6px;
+        border: 1px solid #3a3f4b;
+        background: #1e2129;
+        color: #eaeaea;
+        box-sizing: border-box;
+        font-family: ui-monospace, monospace;
+        font-size: 0.8rem;
+      }
+      h2 { font-size: 0.95rem; margin-top: 28px; }
       input[type="text"] {
         width: 100%;
         padding: 8px;
@@ -61,9 +74,28 @@
       <label for="enabled" style="margin: 0">Enabled (send now-playing updates)</label>
     </div>
 
+    <h2>🔔 Forward web notifications</h2>
+    <p class="hint">
+      When a site in this list shows a desktop notification (Discord mentions and
+      DMs, texts in Google Messages for web, WhatsApp, Slack…), send it to the
+      panel too. Only its title and text are sent, only from these sites.
+    </p>
+    <div class="row">
+      <input id="notifEnabled" type="checkbox" />
+      <label for="notifEnabled" style="margin: 0">Forward notifications from the sites below</label>
+    </div>
+    <label for="notifHosts">Sites (one per line)</label>
+    <textarea id="notifHosts" spellcheck="false"></textarea>
+    <p class="hint">
+      The site must be allowed to show notifications in the browser (the bell /
+      permission prompt), and Discord only raises them for a tab that isn't
+      focused. Nothing here reads your messages otherwise.
+    </p>
+
     <div>
       <button id="save">Save</button>
       <button id="test" class="secondary">Test connection</button>
+      <button id="testNotif" class="secondary">Send test notification</button>
     </div>
     <div id="status"></div>
 

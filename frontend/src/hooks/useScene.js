@@ -3,10 +3,13 @@ import { api } from "../api.js";
 
 // Widgets whose content changes over time (independently of edits), so the
 // preview must re-render on a timer, not just when the scene object changes.
-const LIVE_TYPES = new Set(["music", "nowplaying", "clock", "weather", "value", "sprite"]);
+const LIVE_TYPES = new Set(["music", "nowplaying", "clock", "weather", "value", "sprite", "world"]);
+
+// A sprite placed on a world: how it behaves there (mirrors backend world/sim.py).
+export const NPC_BRAIN_DEFAULTS = { base: "wander", wander: { radius: 6, pause: [2, 6] }, speed: 16 };
 
 // Defaults for a sprite widget's speech bubble (mirrors the backend). Which
-// animation plays for which event lives on the sprite itself (Sprite Studio).
+// animation plays for which event is per widget (config.triggers / idle_clip).
 export const SPRITE_BUBBLE_DEFAULTS = {
   enabled: true,
   notifications: true,
@@ -32,6 +35,7 @@ export const SPRITE_PRESENCE_DEFAULTS = {
   exit_seconds: 1,
   enter_seconds: 1,
   wake_on: ["say", "notification", "track"],
+  music: "events", // in music mode: hide | events (hidden, pops over for events) | always (stays on top)
 };
 // Text widgets that carry an explicit text box (w×h) the text wraps/clips within.
 const TEXT_TYPES = new Set(["clock", "text", "weather", "value", "nowplaying"]);
@@ -61,6 +65,7 @@ export const MUSIC_MODE_DEFAULTS = {
   wave_color: "#FFFFFF",
   wave_height: 0.35,
   transition_ms: 800,
+  fps: 12, // music-view frame rate (waveform / marquee / visualizer)
   dim: 0,
 };
 
@@ -94,6 +99,7 @@ export function newWidget(type, cols, rows) {
     base.config = { w: s, h: s, fit: "cover", disc: false };
   }
   if (type === "nowplaying") base.config = { show_artist: true };
+  if (type === "world") base.config = { world_id: null, w: cols || 64, h: rows || 64, star: "", smoothing: 0.15 };
   if (type === "sprite") {
     base.config = {
       sprite_id: null,
@@ -111,6 +117,22 @@ export function newWidget(type, cols, rows) {
     base.config = { ...base.config, w: bw, h: bh };
   }
   return base;
+}
+
+// A fresh sprite widget starts with sensible event → animation rules based on
+// the animations the sprite actually has (say/notification → talk, music → dance,
+// idle → idle). Editable per widget afterwards.
+export function seedTriggers(sprite) {
+  const clips = Object.keys((sprite && sprite.clips) || {});
+  const has = (n) => (clips.includes(n) ? n : "");
+  const id = () => Math.random().toString(36).slice(2, 10);
+  const triggers = [
+    { id: id(), event: "say", clip: has("talk"), params: {} },
+    { id: id(), event: "notification", clip: has("talk"), params: {} },
+    { id: id(), event: "track", clip: "", params: { seconds: 6 } },
+    { id: id(), event: "music", clip: has("dance"), params: {} },
+  ];
+  return { triggers, idle_clip: has("idle") || clips[0] || "idle" };
 }
 
 // Shared scene state so the canvas (center) and controls (left pane) stay in sync.
@@ -265,7 +287,7 @@ export function useScene(onToast, onChanged, media = []) {
   const hasLive = scene.widgets.some((w) => LIVE_TYPES.has(w.type));
   useEffect(() => {
     if (!hasLive || usesAnimated) return undefined;
-    const id = setInterval(fetchPreview, 1000);
+    const id = setInterval(() => !document.hidden && fetchPreview(), 1000);
     return () => clearInterval(id);
   }, [hasLive, usesAnimated, fetchPreview]);
 
@@ -346,10 +368,31 @@ export function useScene(onToast, onChanged, media = []) {
         scale,
         w: fw * scale,
         h: fh * scale,
+        ...seedTriggers(sprite),
       };
       w.x = 2;
       w.y = Math.max(0, rows - fh * scale - 2);
       setScene((s) => ({ ...s, widgets: [...s.widgets, w] }));
+      setSelId(w.id);
+    },
+    // Place a world (tilemap) filling the panel, underneath everything else.
+    // One world per scene: if there already is one, switch its map instead
+    // (keeps its NPCs, star and viewport).
+    addWorld: (world, cols, rows) => {
+      const existing = scene.widgets.find((x) => x.type === "world");
+      if (existing) {
+        setScene((s) => ({
+          ...s,
+          widgets: s.widgets.map((x) => (x.id === existing.id ? { ...x, config: { ...x.config, world_id: world.id } } : x)),
+        }));
+        setSelId(existing.id);
+        return;
+      }
+      const w = newWidget("world", cols, rows);
+      w.config = { ...w.config, world_id: world.id };
+      w.x = 0;
+      w.y = 0;
+      setScene((s) => ({ ...s, widgets: [w, ...s.widgets] }));
       setSelId(w.id);
     },
     updateWidget: (id, patch) =>

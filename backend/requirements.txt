@@ -17,3 +17,9 @@ plexapi==4.16.1
 
 # Game-server monitoring (Steam / Source A2S query protocol, UDP)
 python-a2s==1.4.1
+
+# Optional: the built-in Discord bot bridge (Settings > Discord). Not installed by
+# default — the recommended route is your OWN bot POSTing /api/notifications (see
+# docs/NOTIFICATIONS.md). To use the built-in bridge instead:
+#   backend/.venv/bin/pip install "discord.py==2.4.0"
+# discord.py==2.4.0

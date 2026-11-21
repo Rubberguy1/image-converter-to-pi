@@ -25,7 +25,7 @@ the scene editor's **Sprites** tab.
 | **Region** | A crop rectangle on one sheet (`sheet, x, y, w, h`), optionally **repeated** `cols × rows` with gaps to yield many frames of that size. A sheet can have several regions (e.g. a 16×16 walk row and a 32×32 attack row). |
 | **Frame** | One cell, numbered in region order, row-major within a region. Frames can differ in size across regions. |
 | **Animation (clip)** | A named, ordered list of frame indices + `fps` + `loop`. Repeat a frame to hold it. Names are `[A-Za-z0-9_-]`. Presets: `idle`, `talk`, `dance`, `wave`, `sleep`, `happy`, `sad`. |
-| **Trigger** | A rule `event → animation`. The sprite's triggers are an ordered priority list; the first event that is happening wins, otherwise `idle_clip` plays. |
+| **Trigger** | A rule `event → animation`, set **per placed sprite** in the scene editor (`config.triggers` + `config.idle_clip`), so the same sprite can behave differently in different scenes. Checked by event priority (say › notification › track › music › value › time); the first event that is happening wins, otherwise the idle animation plays. A sprite's own `triggers`/`idle_clip` remain only as defaults for scenes saved before this. |
 | **Anchor** | Where a smaller frame sits inside the widget box (the largest frame): `bottom-center` keeps feet planted, `top-left` pins the corner, etc. |
 | **Transparency** | `auto` (use alpha if the PNG has it, else key the top-left pixel colour), `none`, or a hex colour to key. |
 | **Say** | An explicit line: `POST /api/sprite/say` shows a bubble + the say/talk animation for N seconds. |
@@ -55,8 +55,8 @@ animation, `say` → the notification animation) or keeps idling.
   removes) and **Frames** (click frames in play order to append them to the
   selected animation). Below the sheet, a strip of every frame — click to add.
 - **Right:** **Animations** (player with scrub, fps, loop; a timeline where
-  frames can be reordered/removed; reverse, ping-pong, all-frames helpers) and
-  **Triggers** (idle fallback + the ordered rule list).
+  frames can be reordered/removed; reverse, ping-pong, all-frames helpers).
+  Triggers are not set here — they belong to the placed sprite in the scene.
 - **Save** (Ctrl+S) writes the sprite; **Revert** discards. `R`/`F` switch tools.
 
 ## Where things live
@@ -85,6 +85,7 @@ Frontend (`frontend/src/`):
     "sprite_id": "8a89446e35f6",
     "scale": 2, "w": 32, "h": 32,        // w/h = sprite box × scale (kept in sync by the UI)
     "flip": false,
+    "world": "",                         // a world widget's id = this sprite is an NPC on that map (see WORLDS.md)
     "bubble": {
       "enabled": true,
       "notifications": true,             // present notifications in the bubble (hides the banner)
@@ -111,8 +112,17 @@ arrives while it is off-screen waits until it is fully in, then types.
 ```json
 "presence": { "mode": "on_events", "idle_seconds": 10, "direction": "left",
               "exit_clip": "walk", "enter_clip": "walk", "exit_seconds": 1, "enter_seconds": 1,
-              "wake_on": ["say", "notification", "track"] }
+              "wake_on": ["say", "notification", "track"],
+              "music": "events" }
 ```
+
+`music` decides what happens while the scene's **music mode** view is up:
+`events` (default) — the sprite is hidden behind the art but pops over it for
+a wake event (a notification, a say, a new track), using the exit/enter
+direction and animations, then goes away again; this applies even to a
+sprite that normally stays on screen, and it returns to the scene when music
+mode ends. `always` — drawn on top of the music view at all times. `hide` —
+fades out with the scene (the notification banner then shows over the art).
 
 Which animation plays is decided by the **sprite's** triggers, so every scene
 that places it behaves the same. Bubble options (announce tracks, present
@@ -189,6 +199,7 @@ curl -X POST http://raspberrypi.local:8000/api/sprite/say \
 
 ## Roadmap / ideas
 
+- **Worlds** (tilemaps sprites walk around on as NPCs, with a camera): milestone 1 is in — see [WORLDS.md](WORLDS.md). NPC brains are next.
 - Aseprite JSON import (frame tags → animations, per-frame durations).
 - Per-frame durations and per-animation flip.
 - More events: game-server online/offline, weather, WLED state.

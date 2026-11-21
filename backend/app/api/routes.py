@@ -130,6 +130,17 @@ class GsSettingsIn(BaseModel):
     notify_leave: bool | None = None
 
 
+class DiscordSettingsIn(BaseModel):
+    enabled: bool | None = None
+    token: str | None = None          # blank/None = keep the stored token
+    user_id: str | None = None
+    notify_mentions: bool | None = None
+    notify_dms: bool | None = None
+    notify_everyone: bool | None = None
+    watch_channels: list[str] | None = None
+    max_length: int | None = Field(default=None, ge=20, le=400)
+
+
 class WledConfigIn(BaseModel):
     enabled: bool = False
     base_url: str | None = None
@@ -490,6 +501,17 @@ async def notifications_dismiss(req: Request, nid: int):
 
 
 # --- game servers (Steam / Source A2S) ---
+# --- Discord bridge ---
+@router.get("/discord")
+async def discord_status(req: Request):
+    return req.app.state.discord.status()
+
+
+@router.put("/discord/settings")
+async def discord_settings(req: Request, body: DiscordSettingsIn):
+    return await req.app.state.discord.update_settings(body.model_dump(exclude_unset=True))
+
+
 def _gameservers(req: Request):
     return req.app.state.gameservers
 
@@ -958,6 +980,79 @@ async def sprite_say(req: Request, body: SpriteSayIn):
     external source can call this — a bot, Home Assistant, a script."""
     n = _scene(req).say(body.text, body.clip, body.duration, body.widget_id)
     return {"ok": True, "sprites": n}
+
+
+# --- worlds (Tiled maps sprites live on as NPCs; docs/WORLDS.md) ---
+_MAX_WORLD_ZIP = 10 * 1024 * 1024
+
+
+def _worlds(req: Request):
+    return req.app.state.worlds
+
+
+def _require_world(req: Request, world_id: str):
+    w = _worlds(req).get(world_id)
+    if w is None:
+        raise HTTPException(404, "world not found")
+    return w
+
+
+async def _add_world(req: Request, data: bytes, name: str | None):
+    import asyncio
+
+    from ..world import WorldImportError
+
+    try:
+        w = await asyncio.to_thread(_worlds(req).add, data, name)  # parsing a big map is CPU work
+    except WorldImportError as exc:
+        raise HTTPException(400, str(exc))
+    return w.to_json()
+
+
+@router.get("/worlds")
+async def list_worlds(req: Request):
+    return {"worlds": [w.to_json() for w in _worlds(req).list()]}
+
+
+@router.post("/worlds")
+async def upload_world(req: Request, file: UploadFile = File(...), name: str | None = Form(None)):
+    """Import a zipped Tiled project (JSON map + tilesets + PNGs)."""
+    data = await file.read(_MAX_WORLD_ZIP + 1)
+    if len(data) > _MAX_WORLD_ZIP:
+        raise HTTPException(413, "zip too large (max 10 MB)")
+    return await _add_world(req, data, name)
+
+
+@router.post("/worlds/sample")
+async def add_sample_world(req: Request, view: str = Form("topdown")):
+    """A built-in demo map, so worlds can be tried without Tiled."""
+    from ..world import sample_zip
+
+    side = view == "side"
+    return await _add_world(req, sample_zip("side" if side else "topdown"), "Sample (side view)" if side else "Sample (top-down)")
+
+
+@router.get("/worlds/{world_id}")
+async def get_world(req: Request, world_id: str):
+    w = _require_world(req, world_id)
+    return {**w.to_json(), "spot_points": w.data["spots"], "spawn_points": w.data["spawns"]}
+
+
+@router.delete("/worlds/{world_id}")
+async def delete_world(req: Request, world_id: str):
+    if not _worlds(req).delete(world_id):
+        raise HTTPException(404, "world not found")
+    return {"ok": True}
+
+
+@router.get("/worlds/{world_id}/overview")
+def world_overview(req: Request, world_id: str):
+    """The whole map as a small PNG (sync handler → runs in the threadpool)."""
+    from ..world.render import overview_png
+
+    w = _require_world(req, world_id)
+    return Response(overview_png(w, _scene(req)._world_renderer), media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=31536000"})
 
 
 class IdentifyIn(BaseModel):

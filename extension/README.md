@@ -92,12 +92,30 @@ syncing**. Play something in any tab and the panel follows it.
 
 ## How it decides what to show
 
-- Every tab reports its current Media Session state every few seconds.
+- Each tab reports only when something changes: a player starts, pauses or
+  ends, the site sets new Media Session metadata (a track change), the tab is
+  shown/hidden, or the page is left. No timers hit the network while a track
+  plays.
 - The background worker picks the tab that is *actually playing* (most recent
-  wins if several play at once), fetches its artwork, and sends it to the Pi.
+  wins if several play at once), fetches its artwork, and sends it to the Pi
+  **once per change**. Closing or navigating a tab drops it immediately.
 - When you pause everything, it tells the Pi playback stopped and the panel
-  clears. If the browser closes without a final update, the Pi clears the panel
-  on its own after ~45s.
+  clears. A keepalive every 5 minutes lets the Pi clear itself (after ~12
+  minutes of silence) if the browser crashes or the network drops.
+
+## Forwarding notifications (Discord, texts, WhatsApp…)
+
+The extension can also send a site's **desktop notifications** to the panel:
+open the options page, tick **Forward notifications**, and keep the sites you
+want in the list (defaults: Discord, Google Messages for web, WhatsApp web,
+Telegram web, Slack, Teams, Gmail). It hooks the page's Notification API, so
+whatever the site would have popped up on your desktop — a Discord mention or
+DM, an SMS mirrored from an Android phone in Google Messages — goes to the panel
+with the same title and text, tagged with the site as its source (mute any
+source in the app's Notifications settings).
+
+Requirements: the site must have notification permission in the browser, and
+some sites (Discord) only raise notifications while their tab is not focused.
 
 ## Limitations
 

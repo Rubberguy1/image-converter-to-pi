@@ -16,9 +16,9 @@ from ..config import Settings
 from ..display import Player
 from ..imaging import RenderOptions, SpinOptions, render_disc_frames, render_to_frames
 from .base import MusicProvider, NowPlaying
+from .push import PushProvider, notify_push, push_age, wait_for_push
 from .lastfm import LastFmProvider
 from .plex import PlexProvider
-from .push import PushProvider
 from .vlc import VlcProvider
 
 log = logging.getLogger(__name__)
@@ -95,6 +95,7 @@ class MusicPoller:
             self._spin = spin
         self._error = None
         self._last_key = None  # force the current art to re-render (e.g. spin toggle)
+        notify_push()  # wake the loop so the new provider/state applies now, not in 30 s
         if self._enabled:
             # Enabling sync dedicates the panel to album art right away (blank
             # until a track is detected); the custom image is hidden.
@@ -115,6 +116,8 @@ class MusicPoller:
             "title": self._current.title,
             "spin": self._spin,
             "error": self._error,
+            # Browser source: seconds since the extension last pushed (debug aid).
+            "push_age": (round(push_age(), 1) if self._provider_name == "browser" and push_age() is not None else None),
         }
 
     # --- scene widget access ---
@@ -130,7 +133,15 @@ class MusicPoller:
             try:
                 if self._enabled and self._provider:
                     await self._tick()
-                    await asyncio.sleep(self._poll_seconds)
+                    if isinstance(self._provider, PushProvider):
+                        # Event-driven: the browser extension POSTs on change,
+                        # which wakes us instantly. The long timeout only exists
+                        # so a vanished browser is noticed (staleness expiry).
+                        await wait_for_push(timeout=30.0)
+                    else:
+                        # Pull-only sources (Plex / VLC / Last.fm) have no push;
+                        # this is the one place real polling remains.
+                        await asyncio.sleep(self._poll_seconds)
                 else:
                     await asyncio.sleep(1.0)
             except asyncio.CancelledError:

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import Icon from "./Icon.jsx";
 import Gallery from "./Gallery.jsx";
 import SpritesPanel from "./SpritesPanel.jsx";
+import WorldsPanel from "./WorldsPanel.jsx";
 import SpriteStudio from "./studio/SpriteStudio.jsx";
 import SceneCanvas from "./SceneCanvas.jsx";
 import SceneControls from "./SceneControls.jsx";
@@ -21,7 +22,7 @@ const TABS = [
 // The mobile app: a fixed bottom tab bar over one full-screen view at a time.
 export default function MobileShell({
   sc, status, dims, items, sprites, music, fonts, showToast, refreshStatus, refreshMedia, refreshSprites,
-  studioId, setStudioId,
+  worlds, refreshWorlds, studioId, setStudioId,
 }) {
   const [tab, setTab] = useState("home");
   const openStudio = (id) => {
@@ -53,6 +54,7 @@ export default function MobileShell({
               rows={dims.rows}
               media={items}
               sprites={sprites}
+              worlds={worlds}
               music={music}
               fonts={fonts}
               onOpenStudio={openStudio}
@@ -74,6 +76,15 @@ export default function MobileShell({
                 showToast(`Added "${sp.name}" to the scene`);
               }}
               onOpenStudio={openStudio}
+            />
+            <WorldsPanel
+              worlds={worlds}
+              onAddWorld={(w) => {
+                sc.addWorld(w, dims.cols, dims.rows);
+                showToast(`Added "${w.name}" to the scene`);
+              }}
+              onChanged={refreshWorlds}
+              onToast={showToast}
             />
           </div>
         )}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import Gallery from "./components/Gallery.jsx";
 import SpritesPanel from "./components/SpritesPanel.jsx";
+import WorldsPanel from "./components/WorldsPanel.jsx";
 import SpriteStudio from "./components/studio/SpriteStudio.jsx";
 import MusicPanel from "./components/MusicPanel.jsx";
 import WledPanel from "./components/WledPanel.jsx";
@@ -33,6 +34,7 @@ export default function App() {
   const [status, setStatus] = useState(null);
   const [items, setItems] = useState([]);
   const [sprites, setSprites] = useState([]);
+  const [worlds, setWorlds] = useState([]);
   const [libTab, setLibTab] = useState(() => localStorage.getItem("pp.libTab") || "media");
   // Top-level section: the scene editor or the Sprite Studio.
   const [view, setView] = useState(() => localStorage.getItem("pp.view") || "scenes");
@@ -82,6 +84,14 @@ export default function App() {
       setSprites((await api.listSprites()).sprites || []);
     } catch (e) {
       showToast(`Could not load sprites: ${e.message}`, true);
+    }
+  }, [showToast]);
+
+  const refreshWorlds = useCallback(async () => {
+    try {
+      setWorlds((await api.listWorlds()).worlds || []);
+    } catch (e) {
+      showToast(`Could not load worlds: ${e.message}`, true);
     }
   }, [showToast]);
 
@@ -143,10 +153,13 @@ export default function App() {
     refreshStatus();
     refreshMedia();
     refreshSprites();
+    refreshWorlds();
     api.listFonts().then((r) => r.fonts?.length && setFonts(r.fonts)).catch(() => {});
-    const t = setInterval(refreshStatus, 4000);
+    // Pause the status poll while the tab is hidden — a background tab
+    // shouldn't keep the Pi answering requests nobody is looking at.
+    const t = setInterval(() => !document.hidden && refreshStatus(), 4000);
     return () => clearInterval(t);
-  }, [refreshStatus, refreshMedia, refreshSprites]);
+  }, [refreshStatus, refreshMedia, refreshSprites, refreshWorlds]);
 
   // Push this device's battery % so a scene "value" widget named "battery" works.
   useEffect(() => {
@@ -224,6 +237,8 @@ export default function App() {
           refreshStatus={refreshStatus}
           refreshMedia={refreshMedia}
           refreshSprites={refreshSprites}
+          worlds={worlds}
+          refreshWorlds={refreshWorlds}
           studioId={studioId}
           setStudioId={setStudioId}
         />
@@ -326,8 +341,26 @@ export default function App() {
               >
                 Sprites{sprites.length ? ` (${sprites.length})` : ""}
               </button>
+              <button
+                role="tab"
+                className={`tab ${libTab === "worlds" ? "active" : ""}`}
+                aria-selected={libTab === "worlds"}
+                onClick={() => setLibTab("worlds")}
+              >
+                Worlds{worlds.length ? ` (${worlds.length})` : ""}
+              </button>
             </div>
-            {libTab === "media" ? (
+            {libTab === "worlds" ? (
+              <WorldsPanel
+                worlds={worlds}
+                onAddWorld={(w) => {
+                  sc.addWorld(w, dims.cols, dims.rows);
+                  showToast(`Added "${w.name}" — now set sprites to "On world"`);
+                }}
+                onChanged={refreshWorlds}
+                onToast={showToast}
+              />
+            ) : libTab === "media" ? (
               <Gallery
                 items={items}
                 onAddImage={(item) => {
@@ -354,6 +387,7 @@ export default function App() {
             rows={dims.rows}
             media={items}
             sprites={sprites}
+            worlds={worlds}
             music={music}
             fonts={fonts}
             onOpenStudio={openStudio}

@@ -17,9 +17,10 @@ try {
 window.addEventListener("message", (event) => {
   if (event.source !== window) return;
   const data = event.data;
-  if (!data || data.source !== TAG || !data.state) return;
+  if (!data || data.source !== TAG) return;
   try {
-    ext.runtime.sendMessage({ type: "nowplaying", state: data.state });
+    if (data.state) ext.runtime.sendMessage({ type: "nowplaying", state: data.state });
+    if (data.notification) ext.runtime.sendMessage({ type: "notification", notification: data.notification });
   } catch (e) {
     /* background worker asleep / extension reloading */
   }

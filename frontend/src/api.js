@@ -96,6 +96,9 @@ export const api = {
   dismissNotification: (id) => send(`/api/notifications/${id}`, "DELETE"),
   clearNotifications: () => send("/api/notifications", "DELETE"),
 
+  discord: () => get("/api/discord"),
+  updateDiscord: (payload) => send("/api/discord/settings", "PUT", payload),
+
   gameServers: () => get("/api/gameservers"),
   addGameServer: (payload) => send("/api/gameservers", "POST", payload),
   updateGameServer: (id, payload) => send(`/api/gameservers/${id}`, "PUT", payload),
@@ -144,4 +147,21 @@ export const api = {
   spriteClipPreviewUrl: (id, clip, scale = 2, v = 0) =>
     apiUrl(`/api/sprites/${id}/preview?clip=${encodeURIComponent(clip)}&scale=${scale}&v=${v}`),
   spriteSay: (payload) => send("/api/sprite/say", "POST", payload),
+
+  // Worlds: Tiled maps that sprites live on as NPCs (docs/WORLDS.md).
+  listWorlds: () => get("/api/worlds"),
+  uploadWorld: (file, name) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (name) form.append("name", name);
+    return fetch(apiUrl("/api/worlds"), { method: "POST", body: form }).then(jsonOrThrow);
+  },
+  addSampleWorld: (view) => {
+    const form = new FormData();
+    form.append("view", view);
+    return fetch(apiUrl("/api/worlds/sample"), { method: "POST", body: form }).then(jsonOrThrow);
+  },
+  getWorld: (id) => get(`/api/worlds/${id}`),
+  deleteWorld: (id) => send(`/api/worlds/${id}`, "DELETE"),
+  worldOverviewUrl: (id, v = 0) => apiUrl(`/api/worlds/${id}/overview?v=${v}`),
 };
