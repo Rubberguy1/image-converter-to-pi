@@ -63,6 +63,7 @@ fn run(renderer: Renderer, files: Vec<PathBuf>) -> eframe::Result {
         .with_app_id("pixel-pusher-sprite-studio")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([860.0, 520.0])
+        .with_icon(sprite_studio::icon::icon())
         .with_drag_and_drop(true);
     let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
     eframe::run_native("pixel-pusher-sprite-studio", options, Box::new(|cc| Ok(Box::new(Studio::new(cc, files)))))

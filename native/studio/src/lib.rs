@@ -4,6 +4,7 @@ pub mod anims;
 pub mod app;
 pub mod canvas;
 pub mod document;
+pub mod icon;
 pub mod jobs;
 pub mod sheets;
 pub mod side;

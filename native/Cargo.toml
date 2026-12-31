@@ -14,6 +14,9 @@ image = { version = "0.25", default-features = false, features = ["png", "gif", 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[workspace.lints.clippy]
+type_complexity = "allow"
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

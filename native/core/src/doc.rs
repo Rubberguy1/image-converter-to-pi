@@ -234,7 +234,7 @@ impl Doc {
     pub fn remove_clip(&mut self, uid: u64) {
         let Some(i) = self.clips.iter().position(|c| c.uid == uid) else { return };
         let gone = self.clips.remove(i).name;
-        self.triggers.retain(|t| t["clip"] != Value::from(gone.as_str()));
+        self.triggers.retain(|t| t["clip"] != gone.as_str());
         if self.idle_clip == gone
             && let Some(first) = self.clips.first()
         {
@@ -254,7 +254,7 @@ impl Doc {
         }
         let Some(c) = self.clip_mut(uid) else { return Ok(()) };
         let old = std::mem::replace(&mut c.name, name.clone());
-        for t in self.triggers.iter_mut().filter(|t| t["clip"] == Value::from(old.as_str())) {
+        for t in self.triggers.iter_mut().filter(|t| t["clip"] == old.as_str()) {
             t["clip"] = name.as_str().into();
         }
         if self.idle_clip == old {
