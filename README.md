@@ -37,6 +37,9 @@ on/off state of your WLED lights.
   **clock**, **text**, **weather** (free, no key), and **pushed-value** (e.g.
   phone battery) widgets on top, position each on the grid, and save. Runs
   persistently on the Pi (clock ticks, weather refreshes) with no browser open.
+- **Sprite Studio** — turn a sprite sheet into animated characters that react to
+  music, notifications and time ([docs/SPRITES.md](docs/SPRITES.md)). Also a
+  [desktop app](native/README.md) for Linux and Windows that works without the Pi.
 - **WLED power sync** — blank/wake the panel with your WLED lights (or vice versa).
 - **Screen mirror** — stream a cropped, downscaled view of your PC's screen to the
   panel in real time (browser screen capture → WebSocket; needs HTTPS/localhost).
