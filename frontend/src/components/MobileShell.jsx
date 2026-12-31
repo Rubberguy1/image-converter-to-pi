@@ -26,7 +26,7 @@ export default function MobileShell({
 }) {
   const [tab, setTab] = useState("home");
   const openStudio = (id) => {
-    setStudioId(id || null);
+    if (id) setStudioId(id);
     setTab("sprites");
   };
 
@@ -94,7 +94,8 @@ export default function MobileShell({
             mobile
             sprites={sprites}
             onChanged={refreshSprites}
-            initialId={studioId}
+            selId={studioId}
+            onSelect={setStudioId}
             onToast={showToast}
           />
         )}

@@ -8,7 +8,10 @@ async function jsonOrThrow(resp) {
     let detail = resp.statusText;
     try {
       const body = await resp.json();
-      detail = body.detail || detail;
+      // FastAPI: a sentence, or (422) a list of {loc: ["body", "fps"], msg}.
+      detail = Array.isArray(body.detail)
+        ? body.detail.map((d) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("; ")
+        : body.detail || detail;
     } catch {
       /* ignore */
     }
@@ -135,7 +138,7 @@ export const api = {
   updateSprite: (id, patch) => send(`/api/sprites/${id}`, "PUT", patch),
   deleteSprite: (id) => send(`/api/sprites/${id}`, "DELETE"),
   spriteSheetUrl: (id, v = 0) => apiUrl(`/api/sprites/${id}/sheet?v=${v}`),
-  spriteSheetImageUrl: (id, sheetId, v = 0) => apiUrl(`/api/sprites/${id}/sheets/${sheetId}?v=${v}`),
+  spriteSheetImageUrl: (id, sheetId) => apiUrl(`/api/sprites/${id}/sheets/${sheetId}`),
   addSpriteSheet: (id, file, name) => {
     const form = new FormData();
     form.append("file", file);

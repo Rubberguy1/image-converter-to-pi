@@ -40,7 +40,7 @@ export default function App() {
   const [view, setView] = useState(() => localStorage.getItem("pp.view") || "scenes");
   const [studioId, setStudioId] = useState(null);
   const openStudio = useCallback((spriteId) => {
-    setStudioId(spriteId || null);
+    if (spriteId) setStudioId(spriteId);
     setView("sprites");
   }, []);
   const [toast, setToast] = useState(null);
@@ -316,7 +316,8 @@ export default function App() {
           <SpriteStudio
             sprites={sprites}
             onChanged={refreshSprites}
-            initialId={studioId}
+            selId={studioId}
+            onSelect={setStudioId}
             onToast={showToast}
           />
         </main>
