@@ -29,8 +29,10 @@ export default function PerfBadge() {
     load != null
       ? `Load avg: ${p.load_avg.join(" / ")} across ${p.cpu_count} cores (~${p.cpu_count}.0 = saturated)`
       : `Cores: ${p.cpu_count} (load avg is Linux/Pi only)`,
+    p.engine?.refresh_hz &&
+      `Panel refresh: ${p.engine.refresh_hz} Hz, lowest ${p.engine.lowest_refresh_hz} (engine ${p.engine.version})`,
     `Matrix backend: ${p.matrix_backend}${p.scene_enabled ? " · scene showing" : " · scene idle"}`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   const warn =
     (c.avg_ms && c.avg_ms > 12) || (load != null && p.cpu_count && load > p.cpu_count * 0.8);

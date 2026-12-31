@@ -1,0 +1,17 @@
+[Unit]
+Description=Pixel Pusher engine - keeps the LED panel lit
+# It has to come back every time, however often it was asked to restart.
+StartLimitIntervalSec=0
+
+[Service]
+# Only to reach the pins: the program gives up root as soon as it has them.
+User=root
+RuntimeDirectory=pixel-pusher
+# Adjust these paths if you cloned somewhere other than /home/pi/pixel-pusher.
+ExecStart=/home/pi/pixel-pusher/native/engine/dist/pixel-engine --config /home/pi/pixel-pusher/backend/data/engine.json
+Restart=always
+RestartSec=1
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

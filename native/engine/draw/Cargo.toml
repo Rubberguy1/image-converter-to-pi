@@ -1,0 +1,8 @@
+[package]
+name = "pixel-draw"
+description = "Draws what's on the panel. No files, clock or hardware, so it also runs in a browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true

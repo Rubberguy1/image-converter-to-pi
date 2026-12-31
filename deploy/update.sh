@@ -93,6 +93,19 @@ if [ "$has_backend" -eq 1 ]; then
     echo "==> no frontend changes — skipping on-Pi build."
   fi
 
+  # Before the app, so that a new app finds the engine it was made for.
+  if grep -qs '^MATRIX_BACKEND=engine' backend/.env; then
+    echo "==> checking the engine"
+    before="$(cat native/engine/dist/.version 2>/dev/null || true)"
+    if ! bash deploy/get-engine.sh; then
+      echo "   keeping the old one. GitHub needs some minutes after a push to main, so run"
+      echo "   this again later."
+    elif [ "$(cat native/engine/dist/.version)" != "$before" ]; then
+      echo "==> restarting pixel-engine"
+      sudo systemctl restart pixel-engine
+    fi
+  fi
+
   # Installs from before 2027 wait for the network before lighting the panel.
   UNIT=/etc/systemd/system/pixel-pusher.service
   if grep -qsE '^(After|Wants)=network-online\.target$' "$UNIT"; then

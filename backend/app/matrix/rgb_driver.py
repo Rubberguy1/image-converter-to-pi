@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..config import settings
 from .base import MatrixDisplay
-from .layout import identify_frame, remap
+from .layout import identify_frame, remap, safe_wiring
 
 log = logging.getLogger(__name__)
 
@@ -52,18 +52,9 @@ class RGBMatrixDriver(MatrixDisplay):
         options.rows = settings.matrix_panel_rows       # per-panel height
         options.cols = settings.matrix_panel_cols       # per-panel width
         # Physical wiring: chain length × parallel outputs (not the logical wall).
-        chain, par = settings.chain_length, settings.parallel_chains
-        # The Adafruit HAT/Bonnet only wires ONE chain; requesting parallel>1
-        # makes the library abort() and crash-loops the service. Clamp to a valid
-        # config so a mis-set panel count can't brick the app — the web UI stays
-        # up so it can be corrected.
-        if backend == "hardware" and par > 1 and "adafruit-hat" in settings.matrix_hardware_mapping:
-            log.warning(
-                "GPIO mapping '%s' supports only 1 parallel chain — forcing "
-                "parallel=1, chain=%d. Wire the panels as one daisy chain, or set "
-                "a parallel-capable mapping.", settings.matrix_hardware_mapping, settings.total_panels,
-            )
-            par, chain = 1, settings.total_panels
+        chain, par = (
+            safe_wiring(settings) if backend == "hardware" else (settings.chain_length, settings.parallel_chains)
+        )
         self._chain, self._parallel = chain, par
         options.chain_length = chain
         options.parallel = par

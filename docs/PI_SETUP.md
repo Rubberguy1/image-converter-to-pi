@@ -282,6 +282,30 @@ cd ~/pixel-pusher/backend && .venv/bin/python -m app.bench
 sudo systemctl start pixel-pusher
 ```
 
+## Trying the engine
+
+The [engine](../native/engine/README.md) is a separate small program that drives the panel
+instead of the app. GIFs stay smooth while the app is busy, and the picture stays up while
+the app restarts. It needs a Pi 2 or newer.
+
+> It has passed its tests on a pretend panel but hasn't run on a real one yet.
+
+```bash
+cd ~/pixel-pusher && bash deploy/use-engine.sh
+```
+
+The panel goes dark for a moment. If the engine can't use it, the script switches back by
+itself. The tooltip of the CPU badge in the web app shows the panel's refresh rate. To go back:
+
+```bash
+cd ~/pixel-pusher && bash deploy/use-engine.sh --undo
+```
+
+- The ready-made engine comes from GitHub, which builds it for `main`. On another branch, the
+  script builds it on the Pi if [Rust](https://rustup.rs) is installed.
+- `update.sh` keeps the engine up to date.
+- What the engine has to say: `journalctl -u pixel-engine -f`
+
 ## Fixing flicker (a proven recipe)
 
 If colours are correct but you see a faint line flicker, it's a **refresh-rate**

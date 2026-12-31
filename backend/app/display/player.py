@@ -307,6 +307,13 @@ class Player:
                 self._wait(0.5)
                 continue
 
+            try:
+                if self._matrix.show(frames, overlay):
+                    self._wait(0.5)  # it does the rest; just poll for changes
+                    continue
+            except Exception:
+                log.exception("matrix render failed")
+
             if gen != seen_gen:
                 seen_gen = gen
                 idx = 0

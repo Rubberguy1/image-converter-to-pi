@@ -409,6 +409,10 @@ body.resizing .resizer {
   font-size: var(--fs-md);
   color: var(--muted);
 }
+.status-left .err {
+  color: var(--danger);
+  white-space: nowrap;
+}
 .status-right input[type="range"] {
   width: 120px;
 }

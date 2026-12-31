@@ -1,6 +1,7 @@
 # Performance architecture: a native engine and a dedicated OS
 
-Status: phase 1 built, waiting for numbers from a real Pi. Rust approved (2026-12-31).
+Status: phases 1 and 2 built, both waiting for a real Pi. The engine is off until you
+switch it on. Rust approved (2026-12-31).
 
 ## Intent
 
@@ -110,8 +111,7 @@ flowchart LR
     Refresh["Refresh thread<br/>on its own CPU core"]
   end
   UI <--> Brain
-  Brain -- "scenes and events (socket)" --> Engine
-  Brain -- "images and maps (files in memory)" --> Engine
+  Brain -- "scenes, events and pictures (socket)" --> Engine
   Engine -- "live mirror, health" --> Brain
   Engine --> Refresh --> Panel["LED panel"]
 ```
@@ -120,35 +120,41 @@ flowchart LR
 
 **Brain** (today's Python app, mostly unchanged). Everything that talks to people
 or the network. It turns uploads into ready-to-draw pixels, then tells the engine
-what should be on screen. It never handles a frame, and no longer needs root.
+what should be on screen. In the end it never handles a frame and doesn't need root
+(it still runs as root for now, so that switching back stays easy).
 
 **Engine** (new). Everything that happens 30–60 times a second: walking, routines,
 speech bubbles, light, rain, blending, and handing frames to the matrix library.
-It keeps the last scene on disk, so it can light the panel at boot before Python
-has started, and keep it alive if Python stops.
+It keeps the panel alive if Python stops. From phase 3 it also keeps the last scene on
+disk, to show it at boot before Python has started. Until then it shows three dim dots.
 
 Splitting it this way is what makes the targets reachable. Whatever the brain is
 doing (fetching, parsing, serving a page, restarting), the engine doesn't wait.
 
 ### How they talk
 
-One local socket with small JSON messages, easy to read in a log:
+One local socket with small JSON messages, easy to read in a log. What's built is described
+in [native/engine/README.md](../../../native/engine/README.md); from phase 3 it grows
+towards this:
 
 ```json
 {"type": "scene", "rev": 412, "scene": {"widgets": ["..."]}}
 {"type": "event", "event": "notification", "text": "Laundry is done", "hold_ms": 6000}
-{"type": "tile", "widget": "clock-1", "w": 40, "h": 12, "file": "tiles/clock-1.7.rgba"}
+{"type": "tile", "widget": "clock-1", "width": 40, "height": 12, "bytes": 1920}
 {"type": "state", "weather": "rain", "music": true}
 ```
 
-- Big things (sprite sheets, map layers) are files in a memory-backed folder and
-  are referred to by name. Frames never cross the socket.
+- Pixels follow their JSON line on the same socket. The first plan was files in a
+  memory-backed folder, but then both sides have to agree on when to delete them.
 - If the brain reconnects, it sends the full current state. Nothing depends on
   having seen earlier messages.
 - **`tile` is what makes moving safe.** Any widget the engine can't draw yet is
   still drawn by Python and sent as a small picture whenever it changes. A clock
-  changes once a second, so that costs almost nothing. On day one every widget can
-  be a tile, and each one moved to the engine after that is its own small step.
+  changes once a second, so that costs almost nothing. Each widget moved to the
+  engine is its own small step.
+- In phase 2 there are no tiles yet: Python's finished picture is one layer, the
+  notification a second. Splitting it up gains nothing while Python draws everything.
+  Animations are sent once, and the engine plays them.
 
 ### Which core does what (Pi 3 and Pi 4)
 
@@ -185,25 +191,25 @@ public repo that builds in the open, that mostly means shipping the source.
 
 ```
 backend/                  the brain (as today)
-  app/engine_link.py      connects to the engine, sends scenes, events and tiles
-native/                   Rust workspace, started by the desktop Sprite Studio
-  core/                   sprites: slicing, timing, transparency (exists)
-  studio/                 the desktop Sprite Studio (exists)
-  engine/                 simulation and drawing; no files, clock or hardware
-  panel/                  the matrix library and its settings
-  panel-daemon/           socket, saved state, mirror, health numbers
-  web/                    engine compiled for the browser
-protocol/                 message schema and examples, tested from both sides
+  app/matrix/engine.py    connects to the engine and tells it what to show (exists)
+native/
+  core/                   sprites: slicing, timing, transparency (on the Studio branch)
+  studio/                 the desktop Sprite Studio (on the Studio branch)
+  engine/                 its own Rust workspace, so a Pi never has to build the Studio
+    draw/                 drawing; no files, clock or hardware (exists)
+    daemon/               socket, settings, matrix library, health numbers (exists)
+    virtual-panel/        pretend panel for tests (exists)
+    web/                  `draw` compiled for the browser
 image/                    SD card image definition (rpi-image-gen)
 frontend/                 as today, plus the in-browser preview
 ```
 
-(`native/` is still on the Sprite Studio branch, so that merges first.) The engine uses
-`core` for sprites as it is. Its rules are already pinned to the
+From phase 3 the engine uses `core` for sprites as it is, so the Sprite Studio branch
+has to be merged before that. Its rules are already pinned to the
 Python and browser versions by shared test data (`testdata/sprite-golden.json`), which
 is the method the rest of the port will follow.
 
-Because `engine` gets the time, the random seed and the state passed in, the same
+Because `draw` gets the time, the random seed and the state passed in, the same
 input always gives the same frame. We save frames from the Python version and test
 the Rust version against them, so "it looks the same" is checked, not judged by eye.
 
@@ -295,8 +301,20 @@ Each phase is useful by itself, and we can stop after any of them.
 - [ ] On the Pi: run the benchmark, record refresh rate and boot time, fill in the
   table above.
 
-**Phase 2: engine takes the panel.** Every widget arrives as a tile.
+**Phase 2: engine takes the panel.** Built, off by default; `deploy/use-engine.sh` switches
+it on and goes back by itself if the panel doesn't work.
 - *Go if* the panel looks identical, and stopping Python leaves it running.
+- [x] Identical, without a Pi: the old and the new way were run through the real matrix
+  library on a pretend panel, and every LED got the same brightness.
+- [x] The picture, or a GIF, goes on when Python stops, and comes back after a crash of
+  the engine.
+- [x] Python being busy no longer shows. On a PC, a 25 fps GIF (40 ms per picture) with
+  three threads keeping Python busy had gaps of up to 122 ms before and 43 ms with the
+  engine.
+- [ ] On the Pi: look at it, and compare the refresh rate and flicker with the old way.
+
+Scenes that Python draws, like a world, are still only as smooth as Python. That changes
+in phase 3.
 
 **Phase 3: worlds and sprites move into the engine.** These are what's animated
 most of the time, so nearly all the gain is here.

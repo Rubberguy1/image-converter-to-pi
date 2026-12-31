@@ -48,7 +48,8 @@ Status key: 🟢 easy · 🟡 medium · 🔴 large · 💡 idea/needs design
 ## Performance
 
 - 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
-  updates that can't break the panel. Design and progress:
+  updates that can't break the panel. The engine can be tried
+  ([how](PI_SETUP.md#trying-the-engine)); worlds and sprites move into it next. Design and progress:
   [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
 
 ## Music sync

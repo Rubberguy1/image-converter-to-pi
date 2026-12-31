@@ -1127,6 +1127,7 @@ async def perf_metrics(req: Request):
     the key signal: 1.0 per fully-busy core, so ~4.0 saturates a Pi's 4 cores)."""
     snap = perf.snapshot()
     snap["matrix_backend"] = req.app.state.matrix.backend
+    snap["engine"] = req.app.state.matrix.status()
     snap["scene_enabled"] = _scene(req).scene.enabled
     return snap
 
@@ -1143,6 +1144,7 @@ async def status(req: Request):
         "version": updater.current().get("version", "unknown"),
         "matrix": {
             "backend": matrix.backend,
+            "engine": matrix.status(),
             "width": matrix.width,
             "height": matrix.height,
             "brightness": matrix.get_brightness(),

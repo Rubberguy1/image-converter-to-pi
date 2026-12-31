@@ -49,7 +49,9 @@ class Settings(BaseSettings):
 
     # --- Driver selection ---
     # auto: use real hardware lib if importable, else emulator.
-    matrix_backend: Literal["auto", "hardware", "emulator"] = "auto"
+    # engine: a separate program drives the panel (native/engine/README.md).
+    matrix_backend: Literal["auto", "hardware", "emulator", "engine"] = "auto"
+    matrix_engine_socket: str = "/run/pixel-pusher/engine.sock"
 
     # --- rpi-rgb-led-matrix tuning (only used by the hardware backend) ---
     # These map to RGBMatrixOptions. Defaults suit an Adafruit HAT/Bonnet.

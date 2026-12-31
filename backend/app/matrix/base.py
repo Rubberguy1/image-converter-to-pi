@@ -14,8 +14,18 @@ from PIL import Image
 class MatrixDisplay(ABC):
     width: int
     height: int
-    backend: str  # "hardware" | "emulator" — for status reporting
+    backend: str  # "hardware" | "emulator" | "engine" — for status reporting
     unsupported: list[str] = []  # settings in use that the installed library is too old for
+
+    def show(self, frames: list, overlay: Image.Image | None) -> bool:
+        """For a display that plays animations and lays the notification over them by
+        itself: here's everything (no frames: blank). False if it can't, then it gets
+        the finished pictures one by one."""
+        return False
+
+    def status(self) -> dict | None:
+        """How the display is doing, if it can tell."""
+        return None
 
     @abstractmethod
     def set_image(self, image: Image.Image) -> None:

@@ -1,0 +1,22 @@
+[package]
+name = "pixel-engine"
+description = "Keeps the LED panel lit: draws what the Pixel Pusher app sends and drives the matrix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[features]
+# Drives real panels. Needs the matrix library's source: run ../fetch-library.sh first.
+# That library is GPL-2.0-or-later, so a program built with this is as well.
+hardware = []
+
+[dependencies]
+pixel-draw.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+
+[build-dependencies]
+cc = "1"

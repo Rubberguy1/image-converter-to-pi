@@ -15,11 +15,32 @@ Panel map: one entry per LOGICAL grid cell (row-major), `{physical, rot}` —
 """
 from __future__ import annotations
 
+import logging
+
 from PIL import Image, ImageDraw
 
 from ..scene.pixelfont import get_font
 
+log = logging.getLogger(__name__)
+
 _ROTS = (0, 90, 180, 270)
+
+
+def safe_wiring(settings) -> tuple[int, int]:
+    """(chain length, parallel chains) that the matrix library accepts.
+
+    The Adafruit HAT/Bonnet only wires ONE chain; requesting parallel>1 makes the
+    library abort() and crash-loops the service. Clamp to a valid config so a mis-set
+    panel count can't brick the app — the web UI stays up so it can be corrected."""
+    chain, parallel = settings.chain_length, settings.parallel_chains
+    if parallel > 1 and "adafruit-hat" in settings.matrix_hardware_mapping:
+        log.warning(
+            "GPIO mapping '%s' supports only 1 parallel chain — forcing "
+            "parallel=1, chain=%d. Wire the panels as one daisy chain, or set "
+            "a parallel-capable mapping.", settings.matrix_hardware_mapping, settings.total_panels,
+        )
+        return settings.total_panels, 1
+    return chain, parallel
 
 
 def normalize_map(raw, n: int) -> list[dict]:

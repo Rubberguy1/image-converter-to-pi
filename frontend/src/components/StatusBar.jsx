@@ -19,15 +19,17 @@ export default function StatusBar({ status, onChanged, onToast }) {
   }
 
   const showing = status.now_showing;
+  const problem = status.matrix.engine?.problem;
 
   return (
     <div className="statusbar">
       <div className="status-left">
-        <span className={`dot ${status.matrix.backend}`} />
+        <span className={`dot ${problem ? "emulator" : status.matrix.backend}`} />
         <span>
           {status.matrix.width}×{status.matrix.height} ·{" "}
-          {status.matrix.backend === "hardware" ? "Panel" : "Emulator"}
+          {status.matrix.backend === "emulator" ? "Emulator" : "Panel"}
         </span>
+        {problem && <span className="err" title={problem}>⚠ No panel</span>}
         <span className="now">
           {showing.source === "idle"
             ? "Idle"

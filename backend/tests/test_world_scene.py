@@ -73,11 +73,12 @@ def test_live_ticks_move_npcs(env):
                                                    brain={"base": "wander", "wander": {"radius": 6, "pause": [0, 0]}})])
     env.runner.render(scene)
     st = env.runner._world_states["W"]
-    start = (st["npcs"]["n1"].x, st["npcs"]["n1"].y)
+    places = {(st["npcs"]["n1"].x, st["npcs"]["n1"].y)}
     for _ in range(20):
         st["last"] -= 0.1  # pretend 0.1 s passed
         env.runner.render(scene)
-    assert (st["npcs"]["n1"].x, st["npcs"]["n1"].y) != start
+        places.add((st["npcs"]["n1"].x, st["npcs"]["n1"].y))
+    assert len(places) > 1  # it may well end where it started
 
 
 def _covered_world(env, covered):
