@@ -1,0 +1,329 @@
+# Performance architecture: a native engine and a dedicated OS
+
+Status: design, awaiting approval (2026-12-31)
+
+## Intent
+
+The Pi stays the brain. Everything still runs on it: the living world, the
+assistant, notifications, music, the web UI. The aim is to get the most out of
+that one box: smooth motion, a flicker-free panel, a quick and quiet boot, and
+updates that can't leave it broken.
+
+Two pieces get us there, and they don't depend on each other:
+
+1. **An engine**: a small native program that owns the panel and draws every
+   frame. Python keeps deciding *what* to show and stops drawing it.
+2. **An appliance image**: an SD card image that boots straight into Pixel
+   Pusher, joins your wifi, serves the UI, and updates itself safely.
+
+## Recommendation in short
+
+- Run the benchmark on the real Pi first (`python -m app.bench`). It decides how
+  urgent the engine is.
+- Write the engine in **Rust**, moving one widget at a time. The app keeps
+  working after every step.
+- Build the image with **rpi-image-gen**, Raspberry Pi's own image tool. Don't
+  start with Buildroot, and don't write an OS from scratch.
+- For the 256×128 wall, settle how the panels are driven before buying parts.
+  That choice affects flicker more than any software here.
+
+## Where we are
+
+### Measured
+
+These numbers are from a **cloud server, not a Pi**. They show which parts are
+slow relative to each other. A Pi 3 will be several times slower, and how many
+times is exactly what the benchmark is for.
+
+Drawing one frame of the village, typical ms:
+
+| Panel | noon, clear | night, clear | night, rain |
+|---|---|---|---|
+| 64×64 | 0.3 | 0.5 | 0.6 |
+| 128×64 | 0.4 | 0.5 | 0.6 |
+| 256×128 | 0.5 | 1.1 | 1.5 |
+
+Other results from the same machine:
+
+| What | Result |
+|---|---|
+| Music visualizer background, one frame | 0.8 ms at 64×64: more than a whole village frame |
+| One editor preview | about 290 ms at 64×64, 560 ms at 256×128 |
+| Longest gap between frames with the editor open, before / after the fix below | 292 / 52 ms at 64×64, 373 / 52 ms at 256×128 |
+| Memory | 74–88 MB |
+| UI download | 362 KB of JavaScript, sent uncompressed (110 KB if compressed) |
+| Rust test of an equivalent night-rain frame, 256×128 | 0.12 ms, roughly 12 times faster |
+
+The Rust test used made-up art and no real scene logic, so treat "about 10 times
+faster" as a direction, not a promise.
+
+### Fixed along the way
+
+- **The editor froze the panel.** Every edit rendered a preview on the same loop
+  that draws the panel. Previews now give the panel a turn after every frame, and
+  GIF encoding happens on another thread. Image previews in the library editor are
+  rendered off the loop too.
+- **A dead internet connection froze the panel** for up to 8 seconds at a time
+  while the weather fetch timed out. It now runs in the background.
+
+### Still in the way
+
+- One Python process does everything. Python runs one thread of its own code at
+  a time, so a busy integration can still delay a frame, and a crash takes the
+  panel down with it.
+- The whole process runs as root, including the web server, because the panel
+  needs it. The UI has no login.
+- The panel stays dark at boot until the network is up (`network-online.target`
+  in the service file).
+- Updating the UI means running a Node build on the Pi.
+- Some files are saved by overwriting them in place (named scenes, notification
+  and game-server settings), so a power cut mid-save can lose them.
+
+## What "every metric" means
+
+| Metric | How we measure it | Target |
+|---|---|---|
+| Frame time | benchmark, slowest 1% | under 8 ms (half of a 60 fps frame) |
+| Smoothness | gaps between frames, slowest 1% | within 2 ms of the intended gap, editor open or not |
+| Panel refresh | `MATRIX_SHOW_REFRESH=1` | 150 Hz or more, never under 100 |
+| Notification to first pixel | timestamp from request to frame | under 50 ms |
+| Power-on to first picture | stopwatch, `systemd-analyze` | under 10 s, without waiting for wifi |
+| Recovery from a crash in the web side | kill it and watch | panel never stops |
+| Memory | benchmark | under 150 MB in total |
+| CPU and heat | `/api/perf`, temperature | no throttling after an hour of night rain |
+| SD card writes | `/proc/diskstats` over a day | none unless you change something |
+| Failed update | pull the power mid-update | boots the previous version by itself |
+| Editor preview | time from edit to picture | under 50 ms, and no Pi CPU at all |
+
+The targets are goals I chose, not predictions. Phase 1 fills in today's Pi
+numbers beside them. The one refresh figure already on record is in PI_SETUP.md:
+tuning took a Pi 3 from about 98 to 125 Hz.
+
+## The design
+
+```mermaid
+flowchart LR
+  UI["Browser: UI and live preview<br/>(engine compiled to WebAssembly)"]
+  subgraph Pi
+    Brain["Brain (Python)<br/>API, library, scenes, notifications,<br/>music, weather, schedules"]
+    Engine["Engine (Rust)<br/>world simulation, drawing, light, weather"]
+    Refresh["Refresh thread<br/>on its own CPU core"]
+  end
+  UI <--> Brain
+  Brain -- "scenes and events (socket)" --> Engine
+  Brain -- "images and maps (files in memory)" --> Engine
+  Engine -- "live mirror, health" --> Brain
+  Engine --> Refresh --> Panel["LED panel"]
+```
+
+### Who does what
+
+**Brain** (today's Python app, mostly unchanged). Everything that talks to people
+or the network. It turns uploads into ready-to-draw pixels, then tells the engine
+what should be on screen. It never handles a frame, and no longer needs root.
+
+**Engine** (new). Everything that happens 30–60 times a second: walking, routines,
+speech bubbles, light, rain, blending, and handing frames to the matrix library.
+It keeps the last scene on disk, so it can light the panel at boot before Python
+has started, and keep it alive if Python stops.
+
+Splitting it this way is what makes the targets reachable. Whatever the brain is
+doing (fetching, parsing, serving a page, restarting), the engine doesn't wait.
+
+### How they talk
+
+One local socket with small JSON messages, easy to read in a log:
+
+```json
+{"type": "scene", "rev": 412, "scene": {"widgets": ["..."]}}
+{"type": "event", "event": "notification", "text": "Laundry is done", "hold_ms": 6000}
+{"type": "tile", "widget": "clock-1", "w": 40, "h": 12, "file": "tiles/clock-1.7.rgba"}
+{"type": "state", "weather": "rain", "music": true}
+```
+
+- Big things (sprite sheets, map layers) are files in a memory-backed folder and
+  are referred to by name. Frames never cross the socket.
+- If the brain reconnects, it sends the full current state. Nothing depends on
+  having seen earlier messages.
+- **`tile` is what makes moving safe.** Any widget the engine can't draw yet is
+  still drawn by Python and sent as a small picture whenever it changes. A clock
+  changes once a second, so that costs almost nothing. On day one every widget can
+  be a tile, and each one moved to the engine after that is its own small step.
+
+### Which core does what (Pi 3 and Pi 4)
+
+| Core | Job |
+|---|---|
+| 3 | Panel refresh only: `isolcpus=domain,managed_irq,3 nohz_full=3 rcu_nocbs=3 irqaffinity=0,1,2`, as the matrix library recommends |
+| 2 | Engine: simulation and drawing |
+| 0–1 | Brain, wifi, everything else |
+
+### One engine, in two places
+
+The world design had a rule: never two engines. This keeps it. The drawing part of
+the engine has no knowledge of the Pi, so the same code compiles to WebAssembly and
+runs in the editor. Previews become instant, cost the Pi nothing, and match the
+panel exactly. The live mirror becomes the panel's real pixels over a WebSocket
+instead of a GIF that is re-encoded on every poll.
+
+The Python compositor stays only until the engine matches it, then it's deleted.
+
+### Why Rust
+
+| | For | Against |
+|---|---|---|
+| **Rust** (recommended) | Fast with no pauses, compiles to WebAssembly, whole classes of crashes ruled out | A second language in the repo |
+| C++ | Same language as the matrix library | Memory bugs in a program that runs as root all day |
+| Go | Easy to write | Garbage-collector pauses, large WebAssembly files |
+| Faster Python (numpy, Cython) | No new language | One process still does everything; no browser preview |
+
+The matrix library is GPL. The app's own code can stay MIT, but a published engine
+binary or SD image that includes the library has to follow the GPL's terms. For a
+public repo that builds in the open, that mostly means shipping the source.
+
+### Repo layout
+
+```
+backend/                  the brain (as today)
+  app/engine_link.py      connects to the engine, sends scenes, events and tiles
+engine/                   Rust workspace
+  core/                   simulation and drawing; no files, clock or hardware
+  panel/                  the matrix library and its settings
+  daemon/                 socket, saved state, mirror, health numbers
+  web/                    core compiled for the browser
+protocol/                 message schema and examples, tested from both sides
+image/                    SD card image definition (rpi-image-gen)
+frontend/                 as today, plus the in-browser preview
+```
+
+Because `core` gets the time, the random seed and the state passed in, the same
+input always gives the same frame. We save frames from the Python version and test
+the Rust version against them, so "it looks the same" is checked, not judged by eye.
+
+## The panel itself
+
+Faster drawing doesn't reduce flicker. Refresh rate comes from the wiring and the
+matrix settings, so it gets its own list, biggest effect first:
+
+1. **More parallel chains, fewer panels per chain.** The library's author suggests
+   a 3-output board whenever possible. The Adafruit HAT has one output.
+2. **The GPIO4–GPIO18 solder mod** for steadier brightness (already in PI_SETUP.md).
+3. **Shorter brightness steps and fewer of them**: `pwm_lsb_nanoseconds`,
+   `pwm_bits`, plus `pwm_dither_bits`, which we don't expose yet.
+4. **Separate data and clock slowdown**: newer library settings that can beat the
+   single `gpio_slowdown`. Also not exposed yet.
+5. **An isolated core**, as above.
+
+A tuning page could try combinations, show the measured Hz, and ask "is this
+clean?", in place of the trial and error in PI_SETUP.md.
+
+**For the 256×128 wall**, compare two ways of driving it before buying:
+
+- *Pi 4 + Active-3 board*: the current plan. The library is known to work well on
+  the Pi 4.
+- *A receiver card* (the kind used in commercial LED walls), fed by the Pi over
+  Ethernet. The card does all the refreshing, so the Pi's timing stops mattering.
+  From general knowledge, not checked: these need gigabit Ethernet, which rules out
+  the Pi 3 B. It would replace only the engine's `panel` part.
+
+About the Pi 5: our docs say to avoid it. The library's README now lists support
+for it in one place and says it isn't official in another. Check again before
+buying; Pi 4 is the safe choice today.
+
+## A dedicated OS
+
+### Options
+
+| | Boot | Effort to keep up | Verdict |
+|---|---|---|---|
+| Raspberry Pi OS Lite, tuned | Slowest | None | Where we are; phase 1 improves it |
+| **Appliance image with rpi-image-gen** | Quick once trimmed | Low: same packages as Raspberry Pi OS | **Recommended** |
+| Buildroot | Quickest | High: we'd own every security update and wifi driver | Later, only if boot time still bothers you |
+| Yocto | Quick | Highest | Built for product teams, not one panel |
+| Written from scratch | – | – | No: it would need its own wifi, drivers and Python |
+
+I found no trustworthy boot timings for a Pi 3. Tutorials claim 15–35 s for the
+stock system and 3–10 s for Buildroot, which is why the table has no numbers.
+
+### What the image does
+
+- **Boots into the panel.** The engine starts early and shows the last scene. Wifi
+  and Python follow.
+- **Joins your wifi.** With no known network it opens its own hotspot, shows the
+  name and a joining QR code *on the panel*, and serves a page to pick your network.
+  The hotspot password is random on every device.
+- **Serves the UI** at `http://pixelpusher.local`, already compressed, with no Node
+  on the Pi.
+- **Can't be worn out or corrupted easily.** The system is read-only and logs stay
+  in memory. Only your library, scenes and settings are on a writable partition.
+- **Updates safely.** There are two copies of the system. An update goes to the
+  spare, boots it once as a trial, and switches over only if the engine reports a
+  healthy frame. Otherwise the next restart is back on the old one.
+- **Is locked down.** The engine is the only part with hardware access. SSH is off
+  until you add a key. The UI gets an optional PIN, which matters more once this is
+  something other people install.
+
+The tool already has a Pi 3 target and a layout with two read-only systems plus one
+data partition (`image-rota`). Raspberry Pi's documentation says every model
+supports the trial boot (`tryboot`). **I haven't confirmed that this layout boots on
+a Pi 3 B**, so that is the first thing to test, on a spare SD card.
+
+Images would be built by GitHub Actions from this repo. Your current SD card stays
+as it is, so going back means swapping cards.
+
+## Order of work
+
+Each phase is useful by itself, and we can stop after any of them.
+
+**Phase 0: stop the freezes.** Done, with the benchmark.
+
+**Phase 1: measure and tune the Pi you have.** No new language.
+- Run the benchmark, record refresh rate and boot time, fill in the table above.
+- Light the panel without waiting for the network. The Discord bridge must learn to
+  retry first: it currently gives up for good if it starts offline.
+- Expose the newer panel settings; apply the full core-isolation line.
+- Save every file safely; build the UI in CI and compress it; speed up the
+  visualizer.
+
+**Phase 2: engine takes the panel.** Every widget arrives as a tile.
+- *Go if* the panel looks identical, and stopping Python leaves it running.
+
+**Phase 3: worlds and sprites move into the engine.** These are what's animated
+most of the time, so nearly all the gain is here.
+- *Go if* saved frames match and the frame-time and smoothness targets are met on
+  the Pi.
+
+**Phase 4: previews in the browser.** WebAssembly build, live pixel mirror.
+- *Go if* editing a scene adds no load to the Pi.
+
+**Phase 5: remaining widgets**, then delete the Python compositor.
+
+**Phase 6: the SD card image.** Can start any time after phase 1. The Pi 3 boot test
+comes first.
+- *Go if* it survives having its power pulled during an update.
+
+### When the engine is *not* worth it
+
+If a night-rain frame takes under 8 ms on your Pi 3, Python is fast enough for one
+or two panels. Then phase 6 will feel like the bigger upgrade and should come first.
+The engine becomes necessary for the wall at 60 fps, or if you want the panel to
+survive restarts and light up early at boot.
+
+## Risks
+
+| Risk | What we do about it |
+|---|---|
+| Two languages make the project harder to contribute to | Small engine, plain JSON between the parts, Python still works without the engine until phase 5 |
+| The port drifts from the original | Saved-frame tests run on every change |
+| Isolating a core starves the others on a Pi 3 | Measured in phase 1 before anything relies on it |
+| The A/B layout doesn't boot on a Pi 3 B | Tested first; the fallback is a read-only system with one copy |
+| Work clashes with the Sprite Studio update | Nothing here touches the studio before phase 4 |
+
+## Decisions needed
+
+1. **Benchmark numbers from your Pi.** These settle whether phase 2 or phase 6 comes
+   first.
+2. **Is Rust in the repo OK?** Everything from phase 2 on depends on it.
+3. **Is this Pi only for the panel?** The image takes over the whole SD card.
+   Anything else running on it needs to move or be added.
+4. **The wall:** Active-3 or receiver card. Only needed before you buy parts.

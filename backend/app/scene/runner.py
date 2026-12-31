@@ -205,6 +205,7 @@ class SceneRunner:
         self._idle_interval = 0.5
         self._min_frame_ms: float | None = None
         self._task: asyncio.Task | None = None
+        self.preview_lock = asyncio.Lock()
         # Music mode is a per-scene setting (scene.music). While a track plays
         # the composite crossfades into the fullscreen music view; this is the
         # current blend (0 = scene, 1 = music view) and when it was last stepped.
@@ -767,19 +768,41 @@ class SceneRunner:
         """Render one full animation loop of the scene as a list of Frames (for a
         natively-playing animated-GIF preview). Returns a single frame if nothing
         in the scene animates."""
+        return list(self._animation(scene, max_frames, max_ms, music_preview))
+
+    async def render_animation_live(self, scene: Scene, music_preview: bool = False):
+        """The same, for use while the panel is running: a preview is up to 60
+        frames, so give the display loop a turn after each one. Rendering them
+        in one go froze the panel for as long as the preview took. Waits for the
+        map first: the editor asks once, so a preview without it would stay."""
+        for w in scene.widgets:
+            world = self._worlds.get((w.config or {}).get("world_id")) if self._worlds and w.type == "world" else None
+            if world and not self._world_renderer.ready(world):
+                await asyncio.to_thread(self._world_renderer.wait)
+        frames = []
+        for frame in self._animation(scene, music_preview=music_preview):
+            frames.append(frame)
+            await asyncio.sleep(0)
+        return frames
+
+    def _animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
         self._anim_total = 0
         self._min_frame_ms = None
         first = self.render(scene, at_ms=0, music_preview=music_preview)  # probe: fills caches + animation stats
         if music_preview and (scene.music or {}).get("waveform", "auto") != "off":
             self._note_anim(100.0, 2000)  # animate the synthesized waveform in the preview
+        # Read the animation stats before the first yield: the live loop shares them.
         if not self._anim_total or not self._min_frame_ms:
-            return [Frame(first)]
+            yield Frame(first)
+            return
         period = min(self._anim_total, max_ms)
         # honor native frame duration, but cap the frame count for a light preview
         step = max(self._min_frame_ms, 30.0, period / max_frames)
         n = max(1, min(max_frames, round(period / step)))
         step = period / n
-        return [Frame(self.render(scene, at_ms=round(i * step), music_preview=music_preview), round(step)) for i in range(n)]
+        yield Frame(first, round(step))
+        for i in range(1, n):
+            yield Frame(self.render(scene, at_ms=round(i * step), music_preview=music_preview), round(step))
 
     def _background(self, bg, cw: int, ch: int, at_ms=None) -> Image.Image:
         if bg.type == "color":

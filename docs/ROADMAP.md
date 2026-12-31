@@ -73,6 +73,9 @@ Status key: 🟢 easy · 🟡 medium · 🔴 large · 💡 idea/needs design
 
 ## App & platform
 
+- 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
+  updates that can't break the panel. Design:
+  [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
 - 🟡 **Persist and restore last-shown content** across restarts.
 - 🟡 **Multiple named scenes/presets** you can switch between quickly.
 - 🟢 **Auth / access control** for the web UI (optional PIN) for shared networks.
@@ -96,6 +99,8 @@ Status key: 🟢 easy · 🟡 medium · 🔴 large · 💡 idea/needs design
 - Screen mirror (browser screen capture → WebSocket → panel, live)
 - Custom scenes: background + placeable clock / text / weather / value widgets,
   composited persistently on the Pi (visual grid editor)
+- Living worlds: a starter village with daily routines, real time, light and
+  weather (see [WORLDS.md](WORLDS.md))
 - Emulator-based dev workflow + `npm run dev` orchestrator + `update.sh`
 - FM6126A / panel-type + GPIO / PWM-LSB / refresh tuning (incl. flicker recipe)
 - systemd service + one-shot Pi installer

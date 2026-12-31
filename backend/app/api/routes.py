@@ -1,6 +1,7 @@
 """HTTP API for the matrix controller."""
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import socket
@@ -309,8 +310,13 @@ async def media_preview(
     tile = bool(w and h)
     target = (w, h) if tile else settings.content_size
     opts = body.to_render_settings().to_options(*target)
-    frames = render_to_frames(item.original_path, opts)
-    return _frames_response(frames if tile else _simulate_panel(frames))
+
+    def render():
+        frames = render_to_frames(item.original_path, opts)
+        return _frames_response(frames if tile else _simulate_panel(frames))
+
+    async with _scene(req).preview_lock:  # in order: a slow old preview must not replace a newer one
+        return await asyncio.to_thread(render)
 
 
 @router.put("/media/{media_id}/settings")
@@ -370,7 +376,7 @@ async def display_current(req: Request):
     frames = _player(req).current_frames()
     if not frames:
         return Response(status_code=204)
-    resp = _frames_response(_simulate_panel(frames))
+    resp = await asyncio.to_thread(lambda: _frames_response(_simulate_panel(frames)))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -756,8 +762,10 @@ async def scene_preview(req: Request, body: dict, music: bool = False):
         scene = Scene.from_json(body)
     except Exception as exc:
         raise HTTPException(400, f"invalid scene: {exc}")
-    t0 = time.perf_counter()
-    resp = _frames_response(runner.render_animation(scene, music_preview=music))
+    async with runner.preview_lock:  # one at a time, so quick edits answer in order
+        t0 = time.perf_counter()
+        frames = await runner.render_animation_live(scene, music_preview=music)
+        resp = await asyncio.to_thread(_frames_response, frames)  # GIF encoding is slow too
     perf.preview.add((time.perf_counter() - t0) * 1000.0)
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -969,7 +977,7 @@ async def sprite_clip_preview(req: Request, sprite_id: str, clip: str = "idle", 
         bg = Image.new("RGB", (bw, bh), (0, 0, 0))
         bg.paste(im, anchor_offset(sp.anchor, bw, bh, im.width, im.height), im)
         out.append(Frame(bg, dur))
-    resp = _frames_response(out)
+    resp = await asyncio.to_thread(_frames_response, out)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -998,8 +1006,6 @@ def _require_world(req: Request, world_id: str):
 
 
 async def _add_world(req: Request, data: bytes, name: str | None):
-    import asyncio
-
     from ..world import WorldImportError
 
     try:
@@ -1037,8 +1043,6 @@ async def add_starter_village(req: Request):
     """The starter village: a map, a helper and five neighbours with daily
     routines, saved as a scene ready to load. Asking again returns the one you
     already have (edits included) instead of making another."""
-    import asyncio
-
     from ..scene import list_scenes, load_named, save_named
     from ..world import VILLAGE_SCENE, create_village
 
@@ -1099,8 +1103,6 @@ async def matrix_identify(req: Request, body: IdentifyIn):
 @router.get("/update")
 async def update_check(req: Request):
     """Current version + whether a newer one is available on the git remote."""
-    import asyncio
-
     return await asyncio.to_thread(updater.check)
 
 

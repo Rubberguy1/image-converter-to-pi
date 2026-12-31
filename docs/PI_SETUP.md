@@ -247,6 +247,18 @@ A solid **white turning reddish** with uneven brightness means the panel isn't
 getting enough clean current — that's a power/wiring issue, not software. See
 [HARDWARE.md](HARDWARE.md).
 
+## How fast is my Pi?
+
+This times drawing on your Pi, with and without the editor open. It takes about a
+minute, needs no panel, and doesn't touch your library or scenes. Stop the service
+first so the two don't compete:
+
+```bash
+sudo systemctl stop pixel-pusher
+cd ~/pixel-pusher/backend && .venv/bin/python -m app.bench
+sudo systemctl start pixel-pusher
+```
+
 ## Fixing flicker (a proven recipe)
 
 If colours are correct but you see a faint line flicker, it's a **refresh-rate**
