@@ -335,3 +335,42 @@ fn rests_when_nothing_moves() {
     let wait = h.output().viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
     assert!(wait > Duration::from_secs(3600), "asks to be redrawn in {wait:?}");
 }
+
+/// 65,536 frames, all in one playing animation: a frame must stay well inside a
+/// screen refresh even in a debug build.
+#[test]
+fn a_huge_tileset_stays_quick() {
+    let f = tmp("huge.png");
+    let im = image::RgbaImage::from_fn(2048, 2048, |x, y| image::Rgba([(x / 8) as u8, (y / 8) as u8, 99, 255]));
+    im.save(&f).unwrap();
+    let mut h = start(vec![f]);
+    wait(&mut h, "the sheet", |s| s.docs.len() == 1 && s.jobs.idle());
+    click(&mut h, "Slice into frames…");
+    set_field(&mut h, "Width", "8");
+    set_field(&mut h, "Height", "8");
+    click(&mut h, "Fit Columns");
+    click(&mut h, "Fit Rows");
+    click(&mut h, "Set \"idle\" to all frames");
+    click(&mut h, "Slice");
+    assert_eq!((doc(&h).table().count, frames(&h, "idle").len()), (65_536, 65_536));
+    let time = |h: &mut H, what: &str, n: u32, mut f: Box<dyn FnMut(&mut H, u32)>| {
+        let t = Instant::now();
+        for i in 0..n {
+            f(h, i);
+            h.step();
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+        println!("{what}: {ms:.2} ms a frame");
+        ms
+    };
+    let playing = time(&mut h, "playing", 60, Box::new(|_, _| {}));
+    let at = canvas_at(&h, 1024.0, 1024.0);
+    let zooming = time(&mut h, "zooming", 60, Box::new(move |h, i| {
+        h.hover_at(at);
+        let d = if i < 30 { 60.0 } else { -60.0 };
+        h.event(Event::MouseWheel { unit: eframe::egui::MouseWheelUnit::Point, delta: vec2(0.0, d), modifiers: Modifiers::NONE, phase: eframe::egui::TouchPhase::Move, source: eframe::egui::MouseWheelSource::Wheel });
+    }));
+    click(&mut h, "Regions");
+    let editing = time(&mut h, "changing a field", 10, Box::new(|h, i| set_field(h, "padding x", &(i % 2).to_string())));
+    assert!(playing < 50.0 && zooming < 80.0, "{playing} {zooming} {editing}");
+}

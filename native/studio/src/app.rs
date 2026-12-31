@@ -540,8 +540,9 @@ impl Studio {
                 });
             }
             if let Some(sheet) = d.sel.sheet(doc) {
+                let of = (d.id, d.history.rev());
                 let (sel, view) = (&mut d.sel, &mut d.view);
-                CentralPanel::no_frame().show(ui, |ui| self.canvas.show(ui, doc, &table, sheet, sel, view, &mut self.sheets, &mut edits));
+                CentralPanel::no_frame().show(ui, |ui| self.canvas.show(ui, of, doc, &table, sheet, sel, view, &mut self.sheets, &mut edits));
             }
         });
         for (tag, f) in edits.0 {

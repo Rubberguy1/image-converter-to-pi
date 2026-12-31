@@ -8,7 +8,6 @@ use crate::view::{View, snap};
 use eframe::egui::{Align2, Color32, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2};
 use sprite_core::doc::{Clip, Doc, FrameTable, Sheet};
 use sprite_core::geom::{self, Region};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 const HANDLE: f32 = 7.0;
@@ -16,6 +15,46 @@ const HANDLE: f32 = 7.0;
 #[derive(Default)]
 pub struct Canvas {
     drag: Option<Drag>,
+    marks: Marks,
+}
+
+/// Which frames the selected animation uses, worked out once per change.
+#[derive(Default)]
+struct Marks {
+    /// Document, revision and animation this is for.
+    of: (u64, u64, u64),
+    /// Per frame number: how often it's used, and its first places.
+    used: Vec<(u32, [u32; 3])>,
+}
+
+impl Marks {
+    fn update(&mut self, of: (u64, u64), clip: Option<&Clip>, table: &FrameTable) {
+        let of = (of.0, of.1, clip.map_or(0, |c| c.uid));
+        if self.of == of {
+            return;
+        }
+        self.of = of;
+        self.used.clear();
+        self.used.resize(table.count, (0, [0; 3]));
+        for (i, s) in clip.iter().flat_map(|c| c.steps.iter().enumerate()) {
+            if let Some(u) = table.index_of(s).and_then(|n| self.used.get_mut(n)) {
+                if let Some(p) = u.1.get_mut(u.0 as usize) {
+                    *p = i as u32 + 1;
+                }
+                u.0 += 1;
+            }
+        }
+    }
+    fn has(&self, n: usize) -> bool {
+        self.used.get(n).is_some_and(|u| u.0 > 0)
+    }
+    fn text(&self, n: usize) -> String {
+        match self.used.get(n) {
+            Some((u, _)) if *u > 3 => format!("{n} ·{u}×"),
+            Some((u, at)) => format!("{n} ·{}", at[..*u as usize].iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
+            None => String::new(),
+        }
+    }
 }
 
 enum Drag {
@@ -54,7 +93,7 @@ pub fn toolbar(ui: &mut Ui, doc: &Doc, sel: &mut Selection, view: &mut View) {
 
 impl Canvas {
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, ui: &mut Ui, doc: &Doc, table: &FrameTable, sheet: &Sheet, sel: &mut Selection, view: &mut View, sheets: &mut Sheets, edits: &mut Edits) {
+    pub fn show(&mut self, ui: &mut Ui, of: (u64, u64), doc: &Doc, table: &FrameTable, sheet: &Sheet, sel: &mut Selection, view: &mut View, sheets: &mut Sheets, edits: &mut Edits) {
         let (r, p) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let r = r.accessible_name(format!("Sheet {}", sheet.name));
         view.begin(r.rect, &sheet.id, sheet.w, sheet.h);
@@ -106,17 +145,11 @@ impl Canvas {
         p.rect_stroke(on_screen, 0.0, Stroke::new(1.0, theme::BORDER), StrokeKind::Outside);
         pixel_grid(&p, view, sheet);
 
-        // Frame number → its places in the selected animation.
-        let mut marks: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, s) in clip.iter().flat_map(|c| c.steps.iter().enumerate()) {
-            if let Some(n) = table.index_of(s) {
-                marks.entry(n).or_default().push(i + 1);
-            }
-        }
+        self.marks.update(of, clip, table);
         for (k, reg) in table.regions.iter().enumerate().filter(|(_, r)| r.sheet == sheet.id) {
             let live = self.drag.as_ref().and_then(Drag::region).filter(|d| d.id == reg.id).unwrap_or(reg);
             let is_sel = Some(&reg.id) == selected.as_ref();
-            draw_region(&p, view, live, table.starts[k], is_sel, tool, &marks, hovered);
+            draw_region(&p, view, live, table.starts[k], is_sel, tool, &self.marks, hovered);
         }
         if let Some(Drag::New { rect: Some(n), .. }) = &self.drag {
             let s = view.rect_to_screen(*n);
@@ -329,26 +362,37 @@ pub fn tile_numbers(p: &Painter, view: &View, r: &Region, first: usize, skip: im
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_region(p: &Painter, view: &View, r: &Region, first: usize, is_sel: bool, tool: Tool, marks: &HashMap<usize, Vec<usize>>, hovered: Option<usize>) {
+fn draw_region(p: &Painter, view: &View, r: &Region, first: usize, is_sel: bool, tool: Tool, marks: &Marks, hovered: Option<usize>) {
     tile_lines(p, view, r, theme::MUTED.gamma_multiply(0.7));
-    tile_numbers(p, view, r, first, |n| marks.contains_key(&n));
-    let mut special: Vec<usize> = marks.keys().copied().chain(hovered).filter(|n| (first..first + r.count()).contains(n)).collect();
-    special.sort_unstable();
-    special.dedup();
-    for n in special {
+    tile_numbers(p, view, r, first, |n| marks.has(n));
+    let (tw, th) = (r.w as f32 * view.zoom, r.h as f32 * view.zoom);
+    if tw >= 3.0 && th >= 3.0 {
+        let (c0, c1, r0, r1) = view.tiles(r);
+        let line = Stroke::new(if tw >= 12.0 { 2.0 } else { 1.0 }, theme::ACCENT);
+        for row in r0..=r1 {
+            let mut c = c0;
+            while c <= c1 {
+                if !marks.has(first + r.number(c, row)) {
+                    c += 1;
+                    continue;
+                }
+                // Small neighbours share an outline: thousands may be on screen.
+                let from = c;
+                c += 1;
+                while tw < 20.0 && c <= c1 && marks.has(first + r.number(c, row)) {
+                    c += 1;
+                }
+                let t = view.rect_to_screen(r.cell(from, row)).union(view.rect_to_screen(r.cell(c - 1, row)));
+                p.rect_stroke(t, 0.0, line, StrokeKind::Inside);
+                if tw >= 20.0 {
+                    label(p, t.min, &marks.text(first + r.number(from, row)), tw, true);
+                }
+            }
+        }
+    }
+    if let Some(n) = hovered.filter(|n| (first..first + r.count()).contains(n)) {
         let (c, row) = r.col_row(n - first);
-        let t = view.rect_to_screen(r.cell(c, row));
-        if !t.intersects(p.clip_rect()) {
-            continue;
-        }
-        let used = marks.get(&n);
-        p.rect_stroke(t, 0.0, Stroke::new(2.0, if used.is_some() { theme::ACCENT } else { theme::GREEN }), StrokeKind::Inside);
-        if let Some(u) = used
-            && t.width() >= 20.0
-        {
-            let places = if u.len() > 3 { format!("{}×", u.len()) } else { u.iter().map(ToString::to_string).collect::<Vec<_>>().join(",") };
-            label(p, t.min, &format!("{n} ·{places}"), t.width(), true);
-        }
+        p.rect_stroke(view.rect_to_screen(r.cell(c, row)), 0.0, Stroke::new(2.0, theme::GREEN), StrokeKind::Outside);
     }
 
     // The region's outline, name and (selected) corner handles.

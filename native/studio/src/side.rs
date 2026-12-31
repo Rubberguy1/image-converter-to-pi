@@ -132,8 +132,7 @@ impl Side<'_> {
         }
         if let Some(s) = self.sel.sheet(d) {
             let id = s.id.clone();
-            let name = ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(false), |ui| {
-                ui.set_max_height(26.0);
+            let name = ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
                 hint(ui, &format!("{}×{} px", s.w, s.h));
                 name_field(ui, Id::unique(("sheet-name", &s.id)), "Sheet name", "sheet name", &s.name, 48)
             });
