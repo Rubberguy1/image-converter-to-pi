@@ -20,7 +20,9 @@ PORT = 8000
 
 
 def main() -> None:
-    kwargs = {"host": HOST, "port": PORT, "loop": "asyncio"}
+    # No line per request: an open browser polls all day, and on the Pi every line
+    # costs time on the loop that draws the panel, and possibly an SD card write.
+    kwargs = {"host": HOST, "port": PORT, "loop": "asyncio", "access_log": False}
 
     cert = settings.tls_certfile.strip()
     key = settings.tls_keyfile.strip()

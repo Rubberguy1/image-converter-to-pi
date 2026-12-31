@@ -10,9 +10,11 @@ port but sometimes offset — e.g. Valheim's query port is game port + 1).
 from __future__ import annotations
 
 import asyncio
+import errno
 import itertools
 import json
 import logging
+import socket
 from dataclasses import asdict, dataclass
 
 try:
@@ -20,11 +22,20 @@ try:
 except ImportError:  # keeps the app running if the dep isn't installed yet
     a2s = None
 
+from .. import storage
 from ..config import DATA_DIR
 
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = DATA_DIR / "gameservers.json"
+
+
+def _no_network(exc: Exception) -> bool:
+    """The query failed because this device has no network, not because the server
+    didn't answer."""
+    if isinstance(exc, socket.gaierror):
+        return exc.errno == socket.EAI_AGAIN  # no name server to ask
+    return isinstance(exc, OSError) and exc.errno in (errno.ENETUNREACH, errno.ENETDOWN)
 
 
 @dataclass
@@ -84,7 +95,7 @@ class GameServerMonitor:
     def _save(self) -> None:
         data = {"settings": asdict(self._cfg), "servers": [asdict(s) for s in self._servers]}
         try:
-            CONFIG_FILE.write_text(json.dumps(data, indent=2))
+            storage.save(CONFIG_FILE, json.dumps(data, indent=2))
         except Exception as exc:
             log.warning("could not persist game servers: %s", exc)
 
@@ -198,6 +209,11 @@ class GameServerMonitor:
             info = await self.query(s.host, s.query_port)
             new = {"online": True, "error": None, **info}
         except Exception as exc:
+            if _no_network(exc):
+                # Says nothing about the server: keep what we knew, so losing the
+                # wifi (or starting before it) doesn't announce every server.
+                self._state[s.id] = {**prev, "error": "this device is offline"}
+                return
             new = {
                 "online": False, "players": 0,
                 "max": prev.get("max", 0), "map": "",

@@ -15,6 +15,7 @@ class MatrixDisplay(ABC):
     width: int
     height: int
     backend: str  # "hardware" | "emulator" — for status reporting
+    unsupported: list[str] = []  # settings in use that the installed library is too old for
 
     @abstractmethod
     def set_image(self, image: Image.Image) -> None:

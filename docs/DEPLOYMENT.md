@@ -232,8 +232,8 @@ gains a login, those details live in the browser the same way.
 `deploy/update.sh` is **deployment-aware** — run the *same* command on any host
 and it does only the right work by detecting what runs there:
 
-- **On the Pi** (backend host): pulls, reinstalls deps if changed, rebuilds the
-  on-Pi UI (unless `--backend-only` / `.backend-only`), and restarts the service
+- **On the Pi** (backend host): pulls, reinstalls deps if changed, updates the
+  on-Pi UI, ready-made from GitHub if possible and built here otherwise (unless `--backend-only` / `.backend-only`), and restarts the service
   if the backend changed. This is also what the web UI's **Update** button runs.
 - **On the NAS/server** (Docker frontend host): pulls, then `docker compose up -d
   --build` to rebuild the container — but only if the frontend or compose file

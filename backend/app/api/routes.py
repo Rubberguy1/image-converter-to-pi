@@ -166,6 +166,10 @@ class SettingsUpdate(BaseModel):
     matrix_pwm_bits: int | None = Field(None, ge=1, le=11)
     matrix_pwm_lsb_nanoseconds: int | None = Field(None, ge=50, le=500)
     matrix_limit_refresh_rate_hz: int | None = Field(None, ge=0, le=1000)
+    # The library aborts on values outside these ranges, taking the service down.
+    matrix_pwm_dither_bits: int | None = Field(None, ge=0, le=2)
+    matrix_slowdown_data: int | None = Field(None, ge=-1, le=60)
+    matrix_slowdown_clock: int | None = Field(None, ge=-1, le=60)
     # Music provider credentials / connection details. Blank secret = unchanged.
     plex_base_url: str | None = None
     plex_token: str | None = None
@@ -577,7 +581,7 @@ async def music_now_playing(body: NowPlayingIn):
 # --- user-editable settings (credentials) ---
 @router.get("/settings")
 async def get_settings(req: Request):
-    return settings_store.public_view()
+    return {**settings_store.public_view(), "matrix_unsupported": req.app.state.matrix.unsupported}
 
 
 _MUSIC_KEYS = {"plex_base_url", "plex_token", "vlc_base_url", "vlc_password",
@@ -977,7 +981,7 @@ async def sprite_clip_preview(req: Request, sprite_id: str, clip: str = "idle", 
         bg = Image.new("RGB", (bw, bh), (0, 0, 0))
         bg.paste(im, anchor_offset(sp.anchor, bw, bh, im.width, im.height), im)
         out.append(Frame(bg, dur))
-    resp = await asyncio.to_thread(_frames_response, out)
+    resp = _frames_response(out)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

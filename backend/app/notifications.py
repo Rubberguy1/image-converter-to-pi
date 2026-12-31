@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 
 from PIL import Image, ImageDraw
 
+from . import storage
 from .config import DATA_DIR, Settings
 from .display import Player
 from .scene.pixelfont import DEFAULT_FONT, get_font
@@ -166,7 +167,7 @@ class NotificationManager:
                 self._cfg.min_priority = int(patch["min_priority"])
             cfg = asdict(self._cfg)
         try:
-            SETTINGS_FILE.write_text(json.dumps(cfg, indent=2))
+            storage.save(SETTINGS_FILE, json.dumps(cfg, indent=2))
         except Exception as exc:
             log.warning("could not persist notification settings: %s", exc)
         return cfg

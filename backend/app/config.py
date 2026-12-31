@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     matrix_pwm_lsb_nanoseconds: int = 130
     matrix_brightness: int = 70  # 0-100, startup default
     matrix_limit_refresh_rate_hz: int = 0  # 0 = unlimited
+    matrix_pwm_dither_bits: int = 0   # 0-2: show the dimmest steps only on some refreshes
+    # Finer than gpio_slowdown, one for each half of the pixel clock; -1 = same as
+    # gpio_slowdown. These two need a recent matrix library.
+    matrix_slowdown_data: int = -1
+    matrix_slowdown_clock: int = -1
     # Panel-specific quirks. Many 64x64 panels use FM6126A chips and show
     # garbled/red/half-lit output until you set panel_type="FM6126A".
     matrix_panel_type: str = ""       # "" = default, or "FM6126A" / "FM6127"

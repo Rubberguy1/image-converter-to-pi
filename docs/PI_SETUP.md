@@ -128,10 +128,18 @@ nano .env   # set MATRIX_BACKEND=hardware, MATRIX_GPIO_SLOWDOWN=1 or 2, music cr
 
 ## 7. Build the frontend
 
-The backend just needs `frontend/dist` to exist. Two ways to get it:
+The backend just needs `frontend/dist` to exist. If the Pi has a `git clone` of the
+repo on `main`, GitHub has usually built it already:
 
-**Option A — build on your PC and copy only `dist/` (recommended; avoids Node on
-the slow Pi):**
+```bash
+cd ~/pixel-pusher && bash deploy/get-ui.sh
+```
+
+`install-pi.sh` and `update.sh` try this by themselves. If it says there is no
+ready-made web app (a fork without GitHub Actions, another branch, your own edits),
+there are two other ways:
+
+**Option A — build on your PC and copy only `dist/` (avoids Node on the slow Pi):**
 
 ```bash
 # on your PC
@@ -183,6 +191,15 @@ sudo systemctl status pixel-pusher      # check it's running
 journalctl -u pixel-pusher -f           # live logs
 ```
 
+The panel doesn't wait for the wifi: it shows your scene as soon as the app has
+started, and music, weather and notifications join in once the network is up. If you
+installed before this was added, `update.sh` changes the service for you the *second*
+time you run it. To do it now:
+
+```bash
+sudo sed -i -E '/^(After|Wants)=network-online\.target$/d' /etc/systemd/system/pixel-pusher.service && sudo systemctl daemon-reload
+```
+
 ## 10. Updating to a newer version
 
 When you've pushed new code, apply it on the Pi with the helper script:
@@ -193,8 +210,8 @@ cd ~/pixel-pusher
 bash deploy/update.sh
 ```
 
-`update.sh` does the whole update in order: `git pull`, update backend deps, rebuild
-the frontend (if `npm` is present), and `sudo systemctl restart pixel-pusher`. Watch
+`update.sh` does the whole update in order: `git pull`, update backend deps, get the
+web app (ready-made from GitHub, else built here if `npm` is present), and `sudo systemctl restart pixel-pusher`. Watch
 it come back up with:
 
 ```bash
@@ -206,8 +223,9 @@ journalctl -u pixel-pusher -f
 > `scp` copy). Your secrets are safe — `backend/.env` and `backend/data/` are
 > git-ignored, so an update never touches your config, uploaded media, or scenes.
 
-**If `npm` isn't installed on the Pi**, `update.sh` skips the frontend build and
-tells you so. Build `dist/` on your PC and copy just that over each update:
+**If there's no ready-made web app and no `npm` on the Pi**, `update.sh` keeps the old
+one and tells you so. GitHub needs a minute or two after a push to `main`, so running
+it again later is often enough. Otherwise build `dist/` on your PC and copy just that over each update:
 
 ```bash
 # on your PC, after git pull
@@ -240,8 +258,13 @@ ssh <user>@raspberrypi.local \
 - If you did the GPIO4↔GPIO18 solder mod, set
   `MATRIX_HARDWARE_MAPPING=adafruit-hat-pwm` for less flicker.
 - Lower `MATRIX_BRIGHTNESS` if the panel draws more current than your PSU likes.
-- **`isolcpus=3`** in `/boot/cmdline.txt` (then reboot) dedicates a core to the
-  display for smoother output — worth it on any Pi, more so at higher panel counts.
+- **A CPU core just for the panel** makes for smoother output — worth it on any Pi with
+  four cores, more so at higher panel counts. Run this and reboot (`--undo` puts back
+  what was there):
+
+  ```bash
+  bash ~/pixel-pusher/deploy/tune-pi.sh
+  ```
 
 A solid **white turning reddish** with uneven brightness means the panel isn't
 getting enough clean current — that's a power/wiring issue, not software. See
@@ -273,8 +296,9 @@ Work through these (most were discovered the hard way on a Pi 3 + Adafruit HAT):
 
 1. **Blacklist on-board sound** (it shares hardware with the matrix and causes
    flicker): `lsmod | grep snd_bcm2835` should print nothing — see step 4 above.
-2. **`isolcpus=3`** in `/boot/firmware/cmdline.txt` (Bookworm) or `/boot/cmdline.txt`
-   (older) then reboot — dedicates a core, stabilises the low end of the refresh.
+2. **Give the panel its own core**: `bash deploy/tune-pi.sh`, then reboot. Stabilises the
+   low end of the refresh. (It does what `isolcpus=3` did, and also keeps the kernel's
+   own chores off that core.)
 3. **`MATRIX_PWM_LSB_NANOSECONDS`** is usually the real fix. Lower it (e.g. **100**)
    to raise the refresh rate. Too low causes **ghosting** (trails, blacks not fully
    off) — back off if you see that. This one knob took a Pi 3 from ~98 Hz to ~125 Hz.
@@ -282,11 +306,18 @@ Work through these (most were discovered the hard way on a Pi 3 + Adafruit HAT):
    do *not* help refresh much — test with `--led-pwm-lsb-nanoseconds` /
    `--led-pwm-bits` on the demo before committing to a setting. Keep 11-bit if
    lowering it doesn't buy refresh.
-5. The definitive hardware fix: the **GPIO4↔GPIO18 solder mod** +
+5. **Dither the darkest tones** (`MATRIX_PWM_DITHER_BITS`, 1 or 2) raises the refresh rate
+   by showing the dimmest steps only some of the time. It can look slightly darker.
+6. **Data and clock slowdown** (`MATRIX_SLOWDOWN_DATA`, `MATRIX_SLOWDOWN_CLOCK`) split GPIO
+   slowdown in two, because panels often need the wait in only one of the two places.
+   Set both to your GPIO slowdown, then lower them one at a time until the picture
+   glitches, and go back one. They need a recent matrix library; Settings tells you if
+   yours is too old.
+7. The definitive hardware fix: the **GPIO4↔GPIO18 solder mod** +
    `MATRIX_HARDWARE_MAPPING=adafruit-hat-pwm` (hardware PWM for output-enable).
 
 All of `MATRIX_PWM_BITS`, `MATRIX_PWM_LSB_NANOSECONDS`, `MATRIX_LIMIT_REFRESH_RATE_HZ`,
-`MATRIX_GPIO_SLOWDOWN`, and orientation/geometry are editable from **Settings →
+`MATRIX_PWM_DITHER_BITS`, the three slowdowns, and orientation/geometry are editable from **Settings →
 Panel** in the web UI (a restart applies the hardware ones).
 
 ## Music setup quick-reference

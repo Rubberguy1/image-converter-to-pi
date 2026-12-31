@@ -46,6 +46,7 @@ class RGBMatrixDriver(MatrixDisplay):
     def __init__(self) -> None:
         mod, backend = _load_module(settings.matrix_backend)
         self.backend = backend
+        self.unsupported = []
 
         options = mod.RGBMatrixOptions()
         options.rows = settings.matrix_panel_rows       # per-panel height
@@ -76,6 +77,18 @@ class RGBMatrixDriver(MatrixDisplay):
             options.pwm_bits = settings.matrix_pwm_bits
             options.pwm_lsb_nanoseconds = settings.matrix_pwm_lsb_nanoseconds
             options.limit_refresh_rate_hz = settings.matrix_limit_refresh_rate_hz
+            for name, value, default in (
+                ("pwm_dither_bits", settings.matrix_pwm_dither_bits, 0),
+                ("slowdown_data", settings.matrix_slowdown_data, -1),
+                ("slowdown_clock", settings.matrix_slowdown_clock, -1),
+            ):
+                if value == default:
+                    continue
+                try:
+                    setattr(options, name, value)
+                except AttributeError:  # a matrix library from before this setting
+                    self.unsupported.append(f"matrix_{name}")
+                    log.warning("the installed rpi-rgb-led-matrix has no %s; update it to use this setting", name)
             # Diagnostic: MATRIX_SHOW_REFRESH=1 makes the library print the live
             # refresh rate (Hz) to the log so you can see the real panel timing.
             if os.environ.get("MATRIX_SHOW_REFRESH", "").lower() in ("1", "true", "yes"):

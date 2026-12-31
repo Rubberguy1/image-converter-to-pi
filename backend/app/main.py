@@ -31,6 +31,7 @@ from .library import LibraryStore
 from .matrix import create_matrix
 from .music import MusicPoller
 from .notifications import NotificationManager
+from .precompressed import Precompressed
 from .scene import SceneRunner
 from .sprites import SpriteStore
 from .world import WorldStore
@@ -107,6 +108,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+if serve_frontend():
+    app.add_middleware(Precompressed, dist=FRONTEND_DIST)
 
 app.include_router(api_router, prefix="/api")
 

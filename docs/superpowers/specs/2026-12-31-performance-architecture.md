@@ -1,6 +1,6 @@
 # Performance architecture: a native engine and a dedicated OS
 
-Status: design, awaiting approval (2026-12-31)
+Status: phase 1 built, waiting for numbers from a real Pi. Rust approved (2026-12-31).
 
 ## Intent
 
@@ -21,7 +21,8 @@ Two pieces get us there, and they don't depend on each other:
 - Run the benchmark on the real Pi first (`python -m app.bench`). It decides how
   urgent the engine is.
 - Write the engine in **Rust**, moving one widget at a time. The app keeps
-  working after every step.
+  working after every step. It joins the Rust workspace the desktop Sprite Studio
+  started (`native/`).
 - Build the image with **rpi-image-gen**, Raspberry Pi's own image tool. Don't
   start with Buildroot, and don't write an OS from scratch.
 - For the 256×128 wall, settle how the panels are driven before buying parts.
@@ -66,6 +67,10 @@ faster" as a direction, not a promise.
 - **A dead internet connection froze the panel** for up to 8 seconds at a time
   while the weather fetch timed out. It now runs in the background.
 
+- **Phase 1** (see [Order of work](#order-of-work)) removed the wait for the network at
+  boot, the web app build on the Pi, and saves that a power cut could break. The
+  visualizer now takes 0.2 ms instead of 0.8.
+
 ### Still in the way
 
 - One Python process does everything. Python runs one thread of its own code at
@@ -73,11 +78,6 @@ faster" as a direction, not a promise.
   panel down with it.
 - The whole process runs as root, including the web server, because the panel
   needs it. The UI has no login.
-- The panel stays dark at boot until the network is up (`network-online.target`
-  in the service file).
-- Updating the UI means running a Node build on the Pi.
-- Some files are saved by overwriting them in place (named scenes, notification
-  and game-server settings), so a power cut mid-save can lose them.
 
 ## What "every metric" means
 
@@ -186,17 +186,24 @@ public repo that builds in the open, that mostly means shipping the source.
 ```
 backend/                  the brain (as today)
   app/engine_link.py      connects to the engine, sends scenes, events and tiles
-engine/                   Rust workspace
-  core/                   simulation and drawing; no files, clock or hardware
+native/                   Rust workspace, started by the desktop Sprite Studio
+  core/                   sprites: slicing, timing, transparency (exists)
+  studio/                 the desktop Sprite Studio (exists)
+  engine/                 simulation and drawing; no files, clock or hardware
   panel/                  the matrix library and its settings
-  daemon/                 socket, saved state, mirror, health numbers
-  web/                    core compiled for the browser
+  panel-daemon/           socket, saved state, mirror, health numbers
+  web/                    engine compiled for the browser
 protocol/                 message schema and examples, tested from both sides
 image/                    SD card image definition (rpi-image-gen)
 frontend/                 as today, plus the in-browser preview
 ```
 
-Because `core` gets the time, the random seed and the state passed in, the same
+(`native/` is still on the Sprite Studio branch, so that merges first.) The engine uses
+`core` for sprites as it is. Its rules are already pinned to the
+Python and browser versions by shared test data (`testdata/sprite-golden.json`), which
+is the method the rest of the port will follow.
+
+Because `engine` gets the time, the random seed and the state passed in, the same
 input always gives the same frame. We save frames from the Python version and test
 the Rust version against them, so "it looks the same" is checked, not judged by eye.
 
@@ -209,10 +216,10 @@ matrix settings, so it gets its own list, biggest effect first:
    a 3-output board whenever possible. The Adafruit HAT has one output.
 2. **The GPIO4–GPIO18 solder mod** for steadier brightness (already in PI_SETUP.md).
 3. **Shorter brightness steps and fewer of them**: `pwm_lsb_nanoseconds`,
-   `pwm_bits`, plus `pwm_dither_bits`, which we don't expose yet.
+   `pwm_bits` and `pwm_dither_bits`.
 4. **Separate data and clock slowdown**: newer library settings that can beat the
-   single `gpio_slowdown`. Also not exposed yet.
-5. **An isolated core**, as above.
+   single `gpio_slowdown`.
+5. **An isolated core**, as above: `deploy/tune-pi.sh`.
 
 A tuning page could try combinations, show the measured Hz, and ask "is this
 clean?", in place of the trial and error in PI_SETUP.md.
@@ -277,13 +284,16 @@ Each phase is useful by itself, and we can stop after any of them.
 
 **Phase 0: stop the freezes.** Done, with the benchmark.
 
-**Phase 1: measure and tune the Pi you have.** No new language.
-- Run the benchmark, record refresh rate and boot time, fill in the table above.
-- Light the panel without waiting for the network. The Discord bridge must learn to
-  retry first: it currently gives up for good if it starts offline.
-- Expose the newer panel settings; apply the full core-isolation line.
-- Save every file safely; build the UI in CI and compress it; speed up the
-  visualizer.
+**Phase 1: measure and tune the Pi you have.** Built; the measuring is left.
+- [x] Light the panel without waiting for the network. Discord keeps retrying, and
+  game servers aren't reported offline when it's the Pi that is.
+- [x] Data and clock slowdown and dithering in Settings; `deploy/tune-pi.sh` for the
+  isolated core.
+- [x] Every save replaces the old file in one step.
+- [x] The web app is built by GitHub, downloaded ready-made and sent compressed.
+- [x] Faster visualizer; no log line for every request.
+- [ ] On the Pi: run the benchmark, record refresh rate and boot time, fill in the
+  table above.
 
 **Phase 2: engine takes the panel.** Every widget arrives as a tile.
 - *Go if* the panel looks identical, and stopping Python leaves it running.
@@ -323,7 +333,7 @@ survive restarts and light up early at boot.
 
 1. **Benchmark numbers from your Pi.** These settle whether phase 2 or phase 6 comes
    first.
-2. **Is Rust in the repo OK?** Everything from phase 2 on depends on it.
+2. ~~Is Rust in the repo OK?~~ Yes.
 3. **Is this Pi only for the panel?** The image takes over the whole SD card.
    Anything else running on it needs to move or be added.
 4. **The wall:** Active-3 or receiver card. Only needed before you buy parts.

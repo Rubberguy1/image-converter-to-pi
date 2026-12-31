@@ -877,6 +877,9 @@ button:disabled {
   margin-top: 0.25rem;
   line-height: 1.3;
 }
+.field-hint.err {
+  color: var(--danger);
+}
 .update-avail {
   font-weight: 600;
   color: var(--accent);

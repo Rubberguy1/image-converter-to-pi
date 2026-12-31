@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import storage
 from ..config import DATA_DIR
 from .tiled import import_tiled_zip
 
@@ -81,9 +82,7 @@ class WorldStore:
         self._root.mkdir(parents=True, exist_ok=True)
         payload = {"items": [{"id": w.id, "name": w.name, "version": w.version, "created_at": w.created_at}
                              for w in self._items.values()]}
-        tmp = self._index.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(self._index)
+        storage.save(self._index, json.dumps(payload, indent=2))
 
     def list(self) -> list[World]:
         with self._lock:
@@ -105,8 +104,8 @@ class WorldStore:
         try:
             d.mkdir(parents=True)
             for file, raw in images.items():
-                (d / file).write_bytes(raw)
-            (d / "world.json").write_text(json.dumps(world), encoding="utf-8")
+                storage.save(d / file, raw)
+            storage.save(d / "world.json", json.dumps(world))
         except Exception:
             shutil.rmtree(d, ignore_errors=True)
             raise

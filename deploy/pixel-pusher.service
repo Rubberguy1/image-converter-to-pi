@@ -1,7 +1,7 @@
 [Unit]
 Description=Pixel Pusher - LED matrix controller
-After=network-online.target
-Wants=network-online.target
+# Deliberately not "After=network-online.target": the panel lights up without
+# waiting for the wifi, and everything that needs the network keeps retrying.
 
 [Service]
 # The matrix library needs root for stable GPIO timing.

@@ -14,7 +14,7 @@ import math
 import random
 
 import httpx
-from PIL import Image, ImageDraw, ImageEnhance
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance
 
 from .. import perf
 from ..config import Settings
@@ -189,6 +189,7 @@ class SceneRunner:
         self._mask_cache: dict[tuple, Image.Image] = {}
         # Album-art palettes for the visualizer, keyed by track.
         self._palette_cache: dict[str, tuple] = {}
+        self._viz_ramps: dict[tuple, Image.Image] = {}  # by size
         # Music view: the last fully-rendered art layer (per track) so a cache
         # hiccup never fades the view out; pre-rendered marquee text masks.
         self._music_ready_key = None
@@ -690,27 +691,34 @@ class SceneRunner:
         lv = levels or []
         energy = (sum(lv) / len(lv)) if lv else 0.4
         rw, rh = max(2, min(32, cw)), max(2, min(32, ch))
-        small = Image.new("RGB", (rw, rh))
-        px = small.load()
-        n = len(lv)
-        for y in range(rh):
-            for x in range(rw):
-                # Diagonal phase that drifts with time; a triangle wave so the
-                # blend loops smoothly c1 -> c2 -> c1.
-                k = ((x / rw) * 0.7 + (y / rh) * 0.5 + t * 0.12) % 1.0
-                m = 1.0 - abs(2.0 * k - 1.0)
-                # Band ripple: the column's level lifts brightness a little.
-                band = lv[int(x / rw * n)] if n else 0.0
-                bright = 0.45 + 0.4 * energy + 0.25 * band
-                bright *= 0.85 + 0.15 * math.sin(t * 2.0 + y * 0.3)
-                r = c1[0] * (1 - m) + c2[0] * m
-                g = c1[1] * (1 - m) + c2[1] * m
-                b = c1[2] * (1 - m) + c2[2] * m
-                px[x, y] = (
-                    max(0, min(255, int(r * bright))),
-                    max(0, min(255, int(g * bright))),
-                    max(0, min(255, int(b * bright))),
-                )
+        # Every pixel is colour(diagonal) x level(column) x wobble(row), so work out
+        # those few values here and let Pillow multiply them out over the picture.
+        # `ramp` holds each pixel's place on the diagonal; only its palette moves.
+        ramp = self._viz_ramps.get((rw, rh))
+        if ramp is None:
+            ramp = self._viz_ramps[(rw, rh)] = Image.frombytes(
+                "P", (rw, rh),
+                bytes(int(((x / rw) * 0.7 + (y / rh) * 0.5) * 256) % 256 for y in range(rh) for x in range(rw)),
+            )
+        palette = []
+        for i in range(256):
+            # Drifts with time; a triangle wave so the blend loops smoothly
+            # c1 -> c2 -> c1.
+            m = 1.0 - abs(2.0 * ((i / 256 + t * 0.12) % 1.0) - 1.0)
+            palette += [round(a + (b - a) * m) for a, b in zip(c1, c2)]
+        ramp.putpalette(palette)
+        # The column's level lifts brightness a little.
+        n, base = len(lv), 0.45 + 0.4 * energy
+        columns = [base + (0.25 * lv[int(x / rw * n)] if n else 0.0) for x in range(rw)]
+        rows = [0.85 + 0.15 * math.sin(t * 2.0 + y * 0.3) for y in range(rh)]
+        peak = max(1.0, max(columns))  # a loud moment goes past full brightness
+        light = ImageChops.multiply(
+            Image.frombytes("L", (rw, 1), bytes(round(255 * c / peak) for c in columns)).resize((rw, rh), Image.NEAREST),
+            Image.frombytes("L", (1, rh), bytes(round(255 * r) for r in rows)).resize((rw, rh), Image.NEAREST),
+        )
+        small = ImageChops.multiply(ramp.convert("RGB"), Image.merge("RGB", (light,) * 3))
+        if peak > 1.0:
+            small = small.point([min(255, round(v * peak)) for v in range(256)] * 3)
         return small.resize((cw, ch), Image.BILINEAR)
 
     def _marquee_mask(self, text, font, scale) -> Image.Image:

@@ -11,6 +11,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .. import storage
 from ..config import DATA_DIR
 
 log = logging.getLogger(__name__)
@@ -99,9 +100,7 @@ def load_scene() -> Scene:
 
 
 def save_scene(scene: Scene) -> None:
-    tmp = _PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(scene.to_json(), indent=2), encoding="utf-8")
-    tmp.replace(_PATH)
+    storage.save(_PATH, json.dumps(scene.to_json(), indent=2))
 
 
 # --- named scenes (saved for reuse) ---
@@ -118,9 +117,7 @@ def list_scenes() -> list[str]:
 def save_named(name: str, scene: Scene) -> str:
     _SCENES_DIR.mkdir(parents=True, exist_ok=True)
     safe = _safe_name(name)
-    (_SCENES_DIR / f"{safe}.json").write_text(
-        json.dumps(scene.to_json(), indent=2), encoding="utf-8"
-    )
+    storage.save(_SCENES_DIR / f"{safe}.json", json.dumps(scene.to_json(), indent=2))
     return safe
 
 

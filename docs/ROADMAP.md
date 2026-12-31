@@ -45,6 +45,12 @@ Status key: 🟢 easy · 🟡 medium · 🔴 large · 💡 idea/needs design
   - Integrate loosely: the web app could offer a "launch arcade mode" button that
     stops the display service and starts the emulator, sharing panel settings.
 
+## Performance
+
+- 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
+  updates that can't break the panel. Design and progress:
+  [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
+
 ## Music sync
 
 - 🟡 **Sync brightness/color to the track** (e.g. dim during quiet passages) via
@@ -73,9 +79,6 @@ Status key: 🟢 easy · 🟡 medium · 🔴 large · 💡 idea/needs design
 
 ## App & platform
 
-- 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
-  updates that can't break the panel. Design:
-  [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
 - 🟡 **Persist and restore last-shown content** across restarts.
 - 🟡 **Multiple named scenes/presets** you can switch between quickly.
 - 🟢 **Auth / access control** for the web UI (optional PIN) for shared networks.

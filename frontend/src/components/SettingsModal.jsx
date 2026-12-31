@@ -94,6 +94,27 @@ const TABS = [
             hint: "0 = unlimited. Pin to a steady value (e.g. 120) only if refresh varies visibly.",
           },
           {
+            key: "matrix_pwm_dither_bits",
+            label: "Dither the darkest tones",
+            type: "select",
+            options: [
+              { value: 0, label: "Off" },
+              { value: 1, label: "1 step" },
+              { value: 2, label: "2 steps" },
+            ],
+            hint: "Raises the refresh rate by showing the dimmest steps only some of the time. Can look slightly darker.",
+          },
+          {
+            key: "matrix_slowdown_data",
+            label: "Data slowdown",
+            type: "number",
+            min: -1,
+            max: 60,
+            hint: "-1 = same as GPIO slowdown. For a higher refresh, set this and Clock slowdown to your GPIO slowdown, then lower them one at a time until the picture glitches, and go back one.",
+          },
+          { key: "matrix_slowdown_clock", label: "Clock slowdown", type: "number", min: -1, max: 60,
+            hint: "-1 = same as GPIO slowdown." },
+          {
             key: "matrix_hardware_mapping",
             label: "Wiring",
             type: "select",
@@ -409,6 +430,11 @@ function Field({ field, value, settings, onChange }) {
         />
       )}
       {f.hint && <span className="field-hint">{f.hint}</span>}
+      {settings.matrix_unsupported?.includes(f.key) && (
+        <span className="field-hint err">
+          Not in use: the matrix library on the Pi is too old for this. Update it, or put this back.
+        </span>
+      )}
     </div>
   );
 }

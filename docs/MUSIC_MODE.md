@@ -84,8 +84,7 @@ evenly* frames go out:
 If the LEDs themselves flicker (a shimmer in brightness, not our animation),
 the matrix refresh thread is being starved. On the Pi:
 
-1. `isolcpus=3` in `/boot/firmware/cmdline.txt` (or `/boot/cmdline.txt`) and
-   reboot — the display driver gets a core to itself. See PI_SETUP.md.
+1. `bash deploy/tune-pi.sh` and reboot — the display driver gets a core to itself. See PI_SETUP.md.
 2. Settings ▸ Panel: **Refresh limit** (`MATRIX_LIMIT_REFRESH_RATE_HZ`, e.g. 120)
    so the refresh stays constant under load instead of wobbling with CPU use.
 3. Lower **PWM bits** to 8–9 and/or raise **PWM LSB ns** (see the flicker recipe
