@@ -45,11 +45,10 @@ pub fn toolbar(ui: &mut Ui, doc: &Doc, sel: &mut Selection, view: &mut View) {
         }
         ui.separator();
         view.controls(ui);
-        ui.separator();
-        ui.small(match tool {
-            Tool::Regions => "Drag to crop · corners resize · wheel zooms · Space or middle-drag pans",
-            Tool::Frames => "Click frames in play order · wheel zooms · Space or middle-drag pans",
-        });
+    });
+    crate::widgets::hint(ui, match sel.tool(doc) {
+        Tool::Regions => "Drag to crop. Drag a corner to resize. Wheel zooms, Space or middle button pans.",
+        Tool::Frames => "Click frames in play order. Wheel zooms, Space or middle button pans.",
     });
 }
 

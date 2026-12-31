@@ -21,4 +21,4 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 
 [dev-dependencies]
-egui_kittest = "0.38"
+egui_kittest = { version = "0.38", features = ["eframe"] }

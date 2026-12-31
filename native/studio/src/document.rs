@@ -128,6 +128,9 @@ impl Document {
         self.pi_rev = Some(rev);
         self.history.mark_saved(rev);
     }
+    pub fn in_file(&self, rev: u64) -> bool {
+        self.file_rev == Some(rev)
+    }
     /// Has changes that are neither in its file nor on the Pi.
     pub fn is_dirty(&self) -> bool {
         let now = Some(self.history.rev());

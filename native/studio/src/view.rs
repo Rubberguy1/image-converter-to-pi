@@ -81,7 +81,7 @@ impl View {
         let space = r.has_focus() && ui.input(|i| i.key_down(Key::Space));
         if r.contains_pointer() {
             let (pinch, wheel, at) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta().y, i.pointer.hover_pos()));
-            let factor = pinch * (wheel * 0.004).exp();
+            let factor = pinch * (wheel * 0.0025).exp();
             if factor != 1.0 {
                 self.zoom_to(self.zoom * factor, at);
             }

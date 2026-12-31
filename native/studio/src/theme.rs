@@ -45,7 +45,7 @@ pub fn apply(ctx: &egui::Context) {
             (&mut w.active, BORDER, ACCENT, TEXT),
             (&mut w.open, PANEL_2, ACCENT, TEXT),
         ] {
-            state.bg_fill = fill;
+            state.bg_fill = BORDER; // slider rails and check boxes
             state.weak_bg_fill = fill;
             state.bg_stroke = Stroke::new(1.0, line);
             state.fg_stroke = Stroke::new(1.0, text);
