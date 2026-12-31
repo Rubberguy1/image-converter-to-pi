@@ -2185,6 +2185,7 @@ button.danger { color: var(--danger); }
    number inputs on the inline Settings page (which isn't a .modal). */
 .control input[type="text"],
 .control input[type="number"],
+.control input[type="time"],
 .control input[type="password"] {
   width: 100%;
   padding: 0.5rem 0.6rem;
@@ -2198,6 +2199,7 @@ button.danger { color: var(--danger); }
 .control select:focus,
 .control input[type="text"]:focus,
 .control input[type="number"]:focus,
+.control input[type="time"]:focus,
 .control input[type="password"]:focus {
   outline: none;
   border-color: var(--accent);
@@ -3268,4 +3270,9 @@ button.wide {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
+}
+
+/* The native clock icon is black by default: invisible on these fields. */
+.control input[type="time"] {
+  color-scheme: dark;
 }

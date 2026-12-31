@@ -1032,6 +1032,35 @@ async def add_sample_world(req: Request, view: str = Form("topdown")):
     return await _add_world(req, sample_zip("side" if side else "topdown"), "Sample (side view)" if side else "Sample (top-down)")
 
 
+@router.post("/worlds/village")
+async def add_starter_village(req: Request):
+    """The starter village: a map, a helper and five neighbours with daily
+    routines, saved as a scene ready to load. Asking again returns the one you
+    already have (edits included) instead of making another."""
+    import asyncio
+
+    from ..scene import list_scenes, load_named, save_named
+    from ..world import VILLAGE_SCENE, create_village
+
+    runner, worlds = _scene(req), _worlds(req)
+
+    def build() -> tuple[str, bool]:
+        names = list_scenes()
+        for name in names:
+            scene = load_named(name)
+            if scene and any(w.type == "world" and w.config.get("template") == "village" and worlds.get(w.config.get("world_id"))
+                             for w in scene.widgets):
+                return name, False
+        name, n = VILLAGE_SCENE, 2
+        while name in names:  # never overwrite a scene of yours that has the name
+            name, n = f"{VILLAGE_SCENE} {n}", n + 1
+        scene = create_village(worlds, req.app.state.sprites, runner.content_size)
+        return save_named(name, scene), True
+
+    name, created = await asyncio.to_thread(build)
+    return {"scene": name, "created": created}
+
+
 @router.get("/worlds/{world_id}")
 async def get_world(req: Request, world_id: str):
     w = _require_world(req, world_id)

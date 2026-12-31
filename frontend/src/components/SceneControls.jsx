@@ -3,6 +3,7 @@ import Icon from "./Icon.jsx";
 import RangeInput from "./RangeInput.jsx";
 import { api } from "../api.js";
 import CropModal from "./CropModal.jsx";
+import RoutineEditor from "./RoutineEditor.jsx";
 import { NPC_BRAIN_DEFAULTS, SPRITE_BUBBLE_DEFAULTS, SPRITE_PRESENCE_DEFAULTS, seedTriggers } from "../hooks/useScene.js";
 import NumInput from "./studio/NumInput.jsx";
 import TriggerRow, { defaultParams } from "./studio/TriggerRow.jsx";
@@ -207,6 +208,49 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                     {npcs.map((w) => <option key={w.id} value={w.id}>{nameOf(w)}</option>)}
                   </select>
                   <p className="field-hint">Put sprites here by selecting one and setting <b>On world</b>. Only the star shows notifications and "say" bubbles; the others react silently.</p>
+                </div>
+                <div className="control">
+                  <label>Time of day</label>
+                  <select
+                    value={/^\d/.test(sel.config.clock || "") ? "fixed" : sel.config.clock || "off"}
+                    onChange={(e) => sc.updateConfig(sel.id, { clock: e.target.value === "fixed" ? "12:00" : e.target.value })}
+                  >
+                    <option value="real">Real time — sunrise to sunset where you are</option>
+                    <option value="fast">Fast — a whole day in a few minutes</option>
+                    <option value="fixed">Always the same time</option>
+                    <option value="off">Off — no day or night</option>
+                  </select>
+                  {/^\d/.test(sel.config.clock || "") && (
+                    <input type="time" value={sel.config.clock} aria-label="Fixed time"
+                      onChange={(e) => e.target.value && sc.updateConfig(sel.id, { clock: e.target.value })} />
+                  )}
+                  {sel.config.clock === "fast" && (
+                    <div className="row2">
+                      <NumInput min={1} max={120} value={sel.config.day_minutes || 4} onChange={(n) => sc.updateConfig(sel.id, { day_minutes: n })} aria-label="minutes per day" />
+                      <span className="muted small">minutes per day</span>
+                    </div>
+                  )}
+                </div>
+                <div className="control">
+                  <label>Weather</label>
+                  <select value={sel.config.weather || "off"} onChange={(e) => sc.updateConfig(sel.id, { weather: e.target.value })}>
+                    <option value="real">Real — what it's doing outside</option>
+                    {["clear", "cloudy", "fog", "rain", "storm", "snow"].map((k) => (
+                      <option key={k} value={k}>Always {k === "storm" ? "stormy" : k}</option>
+                    ))}
+                    <option value="off">Off</option>
+                  </select>
+                  {(sel.config.weather === "real" || sel.config.clock === "real") && !Number(weather.lat) && !Number(weather.lon) && (
+                    <p className="field-hint">Set your location in the <b>Weather location</b> box below to match your real sky. Until then it's clear, with typical day lengths.</p>
+                  )}
+                </div>
+                <div className="control">
+                  <label>Camera</label>
+                  <select value={sel.config.camera || "star"} onChange={(e) => sc.updateConfig(sel.id, { camera: e.target.value })}>
+                    <option value="star">Follow the star</option>
+                    <option value="tour">Tour the map (live wallpaper)</option>
+                  </select>
+                  <p className="field-hint">Either way it goes to the star when there's something to tell you, and tours while the star is indoors.</p>
                 </div>
                 <div className="control">
                   <label>Camera smoothing <span className="val">{Math.round((sel.config.smoothing ?? 0.15) * 100)}%</span></label>
@@ -535,6 +579,12 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
                           </p>
                         </div>
                       )}
+                      <RoutineEditor
+                        stops={brain.routine}
+                        places={[...new Set([...(wd?.spots || []), ...(wd?.spawns || [])])]}
+                        clips={clipNames}
+                        onChange={(routine) => setBrain({ routine })}
+                      />
                     </>
                   );
                 })()}

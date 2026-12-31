@@ -5,6 +5,10 @@ import { api } from "../api.js";
 // preview must re-render on a timer, not just when the scene object changes.
 const LIVE_TYPES = new Set(["music", "nowplaying", "clock", "weather", "value", "sprite", "world"]);
 
+// A newly placed world runs on your local time and weather. Worlds saved before
+// these options existed have none of them, which the backend reads as "off".
+const WORLD_LIVE_DEFAULTS = { clock: "real", day_minutes: 4, weather: "real", camera: "star" };
+
 // A sprite placed on a world: how it behaves there (mirrors backend world/sim.py).
 export const NPC_BRAIN_DEFAULTS = { base: "wander", wander: { radius: 6, pause: [2, 6] }, speed: 16 };
 
@@ -99,7 +103,7 @@ export function newWidget(type, cols, rows) {
     base.config = { w: s, h: s, fit: "cover", disc: false };
   }
   if (type === "nowplaying") base.config = { show_artist: true };
-  if (type === "world") base.config = { world_id: null, w: cols || 64, h: rows || 64, star: "", smoothing: 0.15 };
+  if (type === "world") base.config = { world_id: null, w: cols || 64, h: rows || 64, star: "", smoothing: 0.15, ...WORLD_LIVE_DEFAULTS };
   if (type === "sprite") {
     base.config = {
       sprite_id: null,
@@ -297,6 +301,7 @@ export function useScene(onToast, onChanged, media = []) {
     setSelId,
     previewUrl,
     saved,
+    refreshSaved,
     saveAs: async (name) => {
       try {
         await api.saveScene(scene); // persist current as active first

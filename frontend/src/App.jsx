@@ -105,6 +105,19 @@ export default function App() {
   const sc = useScene(showToast, refreshStatus, items);
   const isMobile = useIsMobile();
 
+  // The starter village is saved as a scene; open it unless that would throw
+  // away edits you want to keep.
+  const openVillage = async () => {
+    try {
+      const { scene } = await api.addVillage();
+      await Promise.all([refreshWorlds(), refreshSprites(), sc.refreshSaved()]);
+      if (!sc.dirty || window.confirm(`Open "${scene}" and discard your unsaved changes?`)) await sc.loadNamed(scene);
+      else showToast(`"${scene}" is in your saved scenes`);
+    } catch (e) {
+      showToast(`Could not add the village: ${e.message}`, true);
+    }
+  };
+
   // Undo / redo for scene edits (ignored while typing in a field).
   useEffect(() => {
     const onKey = (e) => {
@@ -239,6 +252,7 @@ export default function App() {
           refreshSprites={refreshSprites}
           worlds={worlds}
           refreshWorlds={refreshWorlds}
+          openVillage={openVillage}
           studioId={studioId}
           setStudioId={setStudioId}
         />
@@ -357,6 +371,7 @@ export default function App() {
                   sc.addWorld(w, dims.cols, dims.rows);
                   showToast(`Added "${w.name}" — now set sprites to "On world"`);
                 }}
+                onOpenVillage={openVillage}
                 onChanged={refreshWorlds}
                 onToast={showToast}
               />

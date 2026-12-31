@@ -161,6 +161,8 @@ export const api = {
     form.append("view", view);
     return fetch(apiUrl("/api/worlds/sample"), { method: "POST", body: form }).then(jsonOrThrow);
   },
+  // The starter village: a map + people with routines, saved as a scene to load.
+  addVillage: () => send("/api/worlds/village", "POST"),
   getWorld: (id) => get(`/api/worlds/${id}`),
   deleteWorld: (id) => send(`/api/worlds/${id}`, "DELETE"),
   worldOverviewUrl: (id, v = 0) => apiUrl(`/api/worlds/${id}/overview?v=${v}`),

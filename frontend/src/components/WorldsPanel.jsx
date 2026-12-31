@@ -4,7 +4,7 @@ import Icon from "./Icon.jsx";
 
 // The scene editor's world picker: maps imported from Tiled (or a built-in
 // sample). Click one to place it in the scene, then put sprites "On world".
-export default function WorldsPanel({ worlds, onAddWorld, onChanged, onToast }) {
+export default function WorldsPanel({ worlds, onAddWorld, onOpenVillage, onChanged, onToast }) {
   const fileRef = useRef(null);
   const [busy, setBusy] = useState(false);
 
@@ -36,6 +36,17 @@ export default function WorldsPanel({ worlds, onAddWorld, onChanged, onToast }) 
         Click a world to place it, then set sprites to <b>On world</b>.
       </p>
       <div className="row-wrap">
+        <button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await onOpenVillage();
+            setBusy(false);
+          }}
+          title="A ready-made town with a helper and neighbours, on your local time and weather"
+        >
+          <Icon name="sprite" size={14} /> Open the starter village
+        </button>
         <button className="primary" disabled={busy} onClick={() => fileRef.current?.click()}>
           <Icon name="plus" size={14} /> Upload Tiled zip
         </button>
@@ -55,7 +66,7 @@ export default function WorldsPanel({ worlds, onAddWorld, onChanged, onToast }) 
         <button className="linklike" disabled={busy} onClick={() => sample("side")}>Side view</button>
       </div>
       <div className="thumbs">
-        {(!worlds || worlds.length === 0) && <p className="empty">No worlds yet — try a sample.</p>}
+        {(!worlds || worlds.length === 0) && <p className="empty">No worlds yet — try the starter village.</p>}
         {(worlds || []).map((w) => (
           <div
             key={w.id}

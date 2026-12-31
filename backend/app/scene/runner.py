@@ -32,8 +32,10 @@ from ..imaging import (
 from ..library import LibraryStore
 from ..library.store import RenderSettings
 from ..music import current_levels, synth_levels
+from ..world import ambience as amb_mod
 from ..world.render import WorldRenderer, crop_view
-from ..world.sim import Camera, Grid, spawn_npc, step_camera, step_npc
+from ..world.routine import place_npc, step_life
+from ..world.sim import Camera, Grid, step_camera
 from .model import Background, Scene, Widget, default_music, load_scene, save_scene
 from .pixelfont import get_font
 from .render import (
@@ -49,6 +51,8 @@ from .render import (
 log = logging.getLogger(__name__)
 
 _WEATHER_TTL = 600.0  # seconds between weather refreshes
+_WEATHER_RETRY = 60.0  # ...and after a failed one
+_TOUR_SECONDS = 20.0  # how long the camera rests on each shot when touring
 _OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
 
 # Speech-bubble defaults (per widget, in config.bubble). Which clip plays for
@@ -158,7 +162,8 @@ class SceneRunner:
         self._client = httpx.AsyncClient(timeout=8.0)
 
         self._weather: dict | None = None
-        self._weather_at = 0.0
+        self._weather_next = 0.0  # monotonic time the next fetch is due
+        self._weather_task: asyncio.Task | None = None
         self._values: dict[str, object] = {}
         # Rendered media frames keyed by (media_id, w, h, fit) — shared by the
         # background and image widgets.
@@ -217,6 +222,8 @@ class SceneRunner:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._weather_task:
+            self._weather_task.cancel()
         await self._client.aclose()
         self._music_executor.shutdown(wait=False)
         self._player.clear_scene()
@@ -225,6 +232,10 @@ class SceneRunner:
         self._notifications = manager
 
     # --- API-facing ---
+    @property
+    def content_size(self) -> tuple[int, int]:
+        return self._settings.content_size
+
     def set_scene(self, scene: Scene) -> None:
         self.scene = scene
         save_scene(scene)
@@ -291,6 +302,22 @@ class SceneRunner:
                 wid: {"clip": st.clip, "saying": st.say_until > time.monotonic(), "phase": st.phase}
                 for wid, st in self._sprite_states.items()
             },
+            "worlds": {wid: self._world_status(st) for wid, st in self._world_states.items()},
+        }
+
+    @staticmethod
+    def _world_status(st: dict) -> dict:
+        """What's going on in a world right now (for the UI, bots and tests)."""
+        minutes, amb = int(st.get("hour", 0.0) * 60 + 1e-6), st.get("amb")
+        return {
+            "time": f"{minutes // 60 % 24:02d}:{minutes % 60:02d}",
+            "phase": amb.phase if amb else None,
+            "weather": amb.weather if amb else None,
+            "npcs": {
+                nid: {"x": round(b.x), "y": round(b.y), "moving": b.moving, "inside": b.inside,
+                      "arrived": b.arrived, "spot": b.stop.split("/", 1)[1].rsplit("/", 1)[0] if b.stop else None}
+                for nid, b in st["npcs"].items()
+            },
         }
 
     # --- loop ---
@@ -300,7 +327,7 @@ class SceneRunner:
         while True:
             try:
                 if self.scene.enabled:
-                    await self._maybe_refresh_weather()
+                    self._maybe_refresh_weather()
                     self._update_signals()
                     t0 = time.perf_counter()
                     frame = self._composite()
@@ -340,21 +367,31 @@ class SceneRunner:
                 log.exception("scene tick failed")
                 await asyncio.sleep(1.0)
 
-    async def _maybe_refresh_weather(self) -> None:
-        if not any(w.type == "weather" for w in self.scene.widgets):
+    def _maybe_refresh_weather(self) -> None:
+        """Start a weather fetch when one is due. It runs beside the render loop,
+        never inside it: a slow or dead connection must not stall the panel."""
+        if not any(
+            w.type == "weather" or (w.type == "world" and (w.config or {}).get("weather") == "real")
+            for w in self.scene.widgets
+        ):
             return
-        if self._weather and time.monotonic() - self._weather_at < _WEATHER_TTL:
+        now = time.monotonic()
+        if now < self._weather_next or (self._weather_task and not self._weather_task.done()):
             return
         lat, lon = self._settings.weather_lat, self._settings.weather_lon
         if not lat and not lon:
             return
+        self._weather_next = now + _WEATHER_RETRY  # until it succeeds
+        self._weather_task = asyncio.create_task(self._fetch_weather(lat, lon), name="weather")
+
+    async def _fetch_weather(self, lat: float, lon: float) -> None:
         try:
             resp = await self._client.get(
                 _OPEN_METEO,
                 params={
                     "latitude": lat,
                     "longitude": lon,
-                    "current": "temperature_2m",
+                    "current": "temperature_2m,weather_code",
                     "temperature_unit": self._settings.weather_unit,
                 },
             )
@@ -363,8 +400,9 @@ class SceneRunner:
             self._weather = {
                 "temp": cur.get("temperature_2m", 0),
                 "unit": "F" if self._settings.weather_unit == "fahrenheit" else "C",
+                "code": cur.get("weather_code"),
             }
-            self._weather_at = time.monotonic()
+            self._weather_next = time.monotonic() + _WEATHER_TTL
         except (httpx.HTTPError, ValueError) as exc:
             log.debug("weather fetch failed: %s", exc)
 
@@ -991,7 +1029,7 @@ class SceneRunner:
 
     def _draw_world(self, base: Image.Image, widget, npcs: list, at_ms=None) -> None:
         """Map layers below → NPCs (top-down: sorted by foot y) → layers above →
-        speech bubbles, through a camera that follows the star."""
+        weather and light → speech bubbles, through a camera that follows the star."""
         cfg = widget.config or {}
         world = self._worlds.get(cfg.get("world_id")) if self._worlds else None
         if world is None or self._world_renderer is None:
@@ -1006,29 +1044,42 @@ class SceneRunner:
         preview = at_ms is not None
         now = time.monotonic()
         key = (world.id, world.version, tuple((n.id, str((n.config or {}).get("spawn") or "")) for n in npcs))
+        hour = amb_mod.world_hour(cfg, now)
+        amb = amb_mod.ambience(cfg, hour, getattr(self._settings, "weather_lat", 0.0) or 0.0,
+                               getattr(self._settings, "weather_lon", 0.0) or 0.0, (self._weather or {}).get("code"))
         st = None if preview else self._world_states.get(widget.id)
         if st is None or st["key"] != key:
             grid = Grid(world.data)
-            st = {"key": key, "grid": grid, "camera": Camera(), "last": now, "rng": random.Random(),
-                  "npcs": {n.id: spawn_npc(grid, world.data, str((n.config or {}).get("spawn") or "")) for n in npcs}}
+            st = {"key": key, "grid": grid, "camera": Camera(), "last": now, "rng": random.Random(), "npcs": {}}
+            for n in npcs:
+                ncfg = n.config or {}
+                st["npcs"][n.id] = place_npc(grid, world.data, str(ncfg.get("spawn") or ""), ncfg.get("brain"),
+                                             hour, list(st["npcs"].values()))
             if not preview:
                 self._world_states[widget.id] = st
         grid = st["grid"]
         dt = 0.0 if preview else now - st["last"]
-        st["last"] = now
+        st["last"], st["hour"], st["amb"] = now, hour, amb
 
         sprites = {n.id: self._sprites.get((n.config or {}).get("sprite_id")) if self._sprites else None for n in npcs}
+        star = self._world_star(Scene(widgets=npcs), widget)  # npcs are this world's visible NPCs
         moving = False
+        speaking, at_stop = set(), {}
         if not preview:
+            bodies = list(st["npcs"].values())
             for n in npcs:
                 ncfg, sp, body = n.config or {}, sprites[n.id], st["npcs"][n.id]
                 event = None
                 if sp is not None:
                     state = self._sprite_states.setdefault(n.id, _SpriteState())
                     event = self._sprite_intent(sp, ncfg, state, now, False)[2]
-                step_npc(body, grid, ncfg.get("brain") or {}, dt, now, st["rng"],
-                         event in ("say", "notification", "track", "music"))
+                    if self._npc_talks(n.id, star, now) and (event in ("say", "notification", "track") or state.bubble_text):
+                        speaking.add(n.id)
+                at_stop[n.id] = step_life(body, grid, world.data, ncfg.get("brain"), hour, dt, now, st["rng"],
+                                          event in ("say", "notification", "track", "music"), bodies)
                 moving = moving or body.moving or body.vy != 0
+        # Indoors = not drawn, unless it has something to say: then it steps out to say it.
+        npcs = [n for n in npcs if n.id in speaking or not st["npcs"][n.id].inside]
 
         def box_of(n):
             sp = sprites[n.id]
@@ -1036,21 +1087,36 @@ class SceneRunner:
             bw, bh = sp.box if sp else (16, 16)
             return bw * scale, bh * scale
 
-        star = self._world_star(Scene(widgets=npcs), widget)  # npcs are this world's visible NPCs
-        if star in st["npcs"]:
+        shots = [world.data["shots"][k] for k in sorted(world.data.get("shots") or {})]
+        smoothing = float(cfg.get("smoothing", 0.15) or 0.15)
+        out_and_about = any(n.id == star for n in npcs)
+        touring = shots and star not in speaking and (str(cfg.get("camera") or "star") == "tour" or (star and not out_and_about))
+        if touring:  # nobody to follow (or asked to): drift around the map's camera shots
+            # ...and to whoever is up and about, so a night watch gets seen.
+            stops = shots + [(b.x, b.y - 6) for b in st["npcs"].values() if not b.inside]
+            focus = tuple(random.Random(int(now / _TOUR_SECONDS)).choice(stops))
+            smoothing = min(smoothing, 0.05)
+        elif star in st["npcs"]:
             body = st["npcs"][star]
-            focus = (body.x, body.y - box_of(next(n for n in npcs if n.id == star))[1] / 2)
-        elif world.data.get("shots"):
+            focus = (body.x, body.y - (box_of(next(n for n in npcs if n.id == star))[1] / 2 if out_and_about else 0))
+        elif shots:
             focus = tuple(next(iter(world.data["shots"].values())))
         else:
             focus = (vw / 2, vh / 2)
-        cx, cy = step_camera(st["camera"], focus, vw, vh, grid, dt, float(cfg.get("smoothing", 0.15) or 0.15))
+        cx, cy = step_camera(st["camera"], focus, vw, vh, grid, dt, smoothing)
         if not preview and (moving or (cx, cy) != st.get("cam_last")):
             self._note_anim(33.0, 0)  # smooth motion while anything (or the camera) moves
         st["cam_last"] = (cx, cy)
+        if amb:
+            falling = amb_mod.weather_frame_ms(amb)
+            if falling or cfg.get("clock") == "fast":
+                self._note_anim(falling or 100.0, 0)
 
         below, above = layers
         view = crop_view(below, cx, cy, vw, vh, grid.wrap_x, grid.wrap_y)
+        lights = amb_mod.visible_lights(world.data, amb, cx, cy, vw, vh, grid) if amb else []
+        if lights:
+            amb_mod.draw_panes(view, lights, amb)
         order = sorted(npcs, key=lambda n: st["npcs"][n.id].y) if grid.view != "side" else npcs
         bubbles = []
         for n in order:
@@ -1069,10 +1135,17 @@ class SceneRunner:
                 "flip": body.facing == "left",
                 "walk_clip": self._walk_clip(sp, body, grid) if sp else None,
                 "talks": talks,
+                "stop_clip": at_stop[n.id].clip if at_stop.get(n.id) else "",
             })
             if later:
                 bubbles.append(later)
+            if n.id == star and amb and amb.dark > 0:  # the star carries a lantern, so you can always find it
+                lights.append({"x": rx, "y": ry - bh / 2, "w": 0, "h": 0, "radius": 20, "rgb": (255, 214, 150)})
         view.alpha_composite(crop_view(above, cx, cy, vw, vh, grid.wrap_x, grid.wrap_y))
+        if amb:
+            t = at_ms / 1000.0 if preview else now
+            amb_mod.draw_weather(view, amb, t, cx, cy)
+            view = amb_mod.shade(view, lights, amb, t)
         vx, vy = int(widget.x), int(widget.y)
         base.paste(view, (vx, vy), view)
         for draw in bubbles:
@@ -1084,7 +1157,7 @@ class SceneRunner:
         optionally, leaves the panel when idle and returns for events.
         `music_up`: drawing on top of the music view (presence.music != "hide").
         `npc`: drawn by a world — {"pos": (x, y) box top-left on `base`, "flip",
-        "walk_clip", "talks"}. Presence is skipped, and instead of drawing the
+        "walk_clip", "stop_clip", "talks"}. Presence is skipped, and instead of drawing the
         bubble this returns `draw(dst, ox, oy)` so the world can put it above
         its foreground layer, on the panel. Otherwise returns None."""
         cfg = widget.config or {}
@@ -1224,10 +1297,14 @@ class SceneRunner:
 
         if npc and npc.get("walk_clip") and event in (None, "value", "time"):
             clip_name = npc["walk_clip"]
+        elif npc and npc.get("stop_clip") and event is None:
+            clip_name = npc["stop_clip"]
         clip_name, clip = sp.clip_or_fallback(clip_name)
         if clip_name != state.clip:
             if not preview:
-                log.info("sprite %s: %s -> %s (%s)", widget.id[:8], state.clip or "-", clip_name, event or "idle")
+                # NPCs change clip every few seconds, day and night: keep that out of the journal.
+                log.log(logging.DEBUG if npc else logging.INFO,
+                        "sprite %s: %s -> %s (%s)", widget.id[:8], state.clip or "-", clip_name, event or "idle")
             state.clip = clip_name
             state.clip_started = now  # a new clip starts from its first frame
 

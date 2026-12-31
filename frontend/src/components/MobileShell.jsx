@@ -22,7 +22,7 @@ const TABS = [
 // The mobile app: a fixed bottom tab bar over one full-screen view at a time.
 export default function MobileShell({
   sc, status, dims, items, sprites, music, fonts, showToast, refreshStatus, refreshMedia, refreshSprites,
-  worlds, refreshWorlds, studioId, setStudioId,
+  worlds, refreshWorlds, openVillage, studioId, setStudioId,
 }) {
   const [tab, setTab] = useState("home");
   const openStudio = (id) => {
@@ -83,6 +83,7 @@ export default function MobileShell({
                 sc.addWorld(w, dims.cols, dims.rows);
                 showToast(`Added "${w.name}" to the scene`);
               }}
+              onOpenVillage={openVillage}
               onChanged={refreshWorlds}
               onToast={showToast}
             />
