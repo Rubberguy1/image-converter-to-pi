@@ -1,6 +1,7 @@
 """HTTP API for the matrix controller."""
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import socket
@@ -768,6 +769,8 @@ class ClipIn(BaseModel):
     frames: list[int] = Field(default_factory=list)
     fps: float = Field(6.0, ge=0.5, le=60)
     loop: bool = True
+    durations: list[int] = Field(default_factory=list)  # ms per frame; 0 = 1000 / fps
+    flip: bool = False
 
 
 class RegionIn(BaseModel):
@@ -831,7 +834,7 @@ async def list_sprites(req: Request):
     from ..sprites import ANCHORS, PRESET_CLIPS, TRIGGER_EVENTS
 
     return {
-        "sprites": [s.to_json() for s in _sprites(req).list()],
+        "sprites": [s.to_json(frames=False) for s in _sprites(req).list()],
         "presets": PRESET_CLIPS,
         "events": TRIGGER_EVENTS,
         "anchors": ANCHORS,
@@ -849,7 +852,7 @@ async def upload_sprite(req: Request, file: UploadFile = File(...), name: str | 
     if len(data) > _MAX_UPLOAD:
         raise HTTPException(413, "file too large (max 25 MB)")
     try:
-        sp = _sprites(req).add(data, file.filename or f"sheet.{ext}", name)
+        sp = await asyncio.to_thread(_sprites(req).add, data, file.filename or f"sheet.{ext}", name)
     except Exception as exc:
         raise HTTPException(400, f"invalid image: {exc}")
     return sp.to_json()
@@ -882,18 +885,21 @@ def _sheet_response(sp, sheet_id: str | None) -> Response:
         raise HTTPException(404, "sheet not found")
     mime = "image/gif" if sh.ext == "gif" else f"image/{sh.ext}"
     resp = Response((sp.dir / sh.file).read_bytes(), media_type=mime)
-    resp.headers["Cache-Control"] = "max-age=3600"  # the URL carries ?v=version
+    # A sheet's file never changes once uploaded (a new upload gets a new id).
+    resp.headers["Cache-Control"] = "max-age=31536000, immutable" if sheet_id else "max-age=3600"
     return resp
 
 
+# Plain `def` routes run on a worker thread: these read and decode images, which
+# must stay off the event loop that drives the panel.
 @router.get("/sprites/{sprite_id}/sheet")
-async def sprite_sheet(req: Request, sprite_id: str):
+def sprite_sheet(req: Request, sprite_id: str):
     """The sprite's first sheet (older callers)."""
     return _sheet_response(_require_sprite(req, sprite_id), None)
 
 
 @router.get("/sprites/{sprite_id}/sheets/{sheet_id}")
-async def sprite_sheet_by_id(req: Request, sprite_id: str, sheet_id: str):
+def sprite_sheet_by_id(req: Request, sprite_id: str, sheet_id: str):
     return _sheet_response(_require_sprite(req, sprite_id), sheet_id)
 
 
@@ -908,7 +914,7 @@ async def sprite_add_sheet(req: Request, sprite_id: str, file: UploadFile = File
     if len(data) > _MAX_UPLOAD:
         raise HTTPException(413, "file too large (max 25 MB)")
     try:
-        res = _sprites(req).add_sheet(sprite_id, data, file.filename or f"sheet.{ext}", name)
+        res = await asyncio.to_thread(_sprites(req).add_sheet, sprite_id, data, file.filename or f"sheet.{ext}", name)
     except Exception as exc:
         raise HTTPException(400, f"invalid image: {exc}")
     if not res:
@@ -928,7 +934,7 @@ async def sprite_remove_sheet(req: Request, sprite_id: str, sheet_id: str):
 
 
 @router.get("/sprites/{sprite_id}/thumb")
-async def sprite_thumb(req: Request, sprite_id: str):
+def sprite_thumb(req: Request, sprite_id: str):
     """First frame of the idle clip, integer-scaled to ~96px, for the library."""
     from ..sprites import load_sheet
 
@@ -938,6 +944,8 @@ async def sprite_thumb(req: Request, sprite_id: str):
     sid, box = sp.frame_at(idx)
     sheet = load_sheet(sp, sid)
     cell = sheet.crop(box)
+    if clip.flip:
+        cell = cell.transpose(Image.FLIP_LEFT_RIGHT)
     scale = max(1, 96 // max(cell.width, cell.height))
     if scale > 1:
         cell = cell.resize((cell.width * scale, cell.height * scale), Image.NEAREST)
@@ -949,7 +957,7 @@ async def sprite_thumb(req: Request, sprite_id: str):
 
 
 @router.get("/sprites/{sprite_id}/preview")
-async def sprite_clip_preview(req: Request, sprite_id: str, clip: str = "idle", scale: int = 2):
+def sprite_clip_preview(req: Request, sprite_id: str, clip: str = "idle", scale: int = 2):
     """A clip as an animated GIF (over black, in the sprite's widget box) —
     previews in the UI."""
     from ..sprites import anchor_offset
@@ -957,18 +965,17 @@ async def sprite_clip_preview(req: Request, sprite_id: str, clip: str = "idle", 
     sp = _require_sprite(req, sprite_id)
     _, c = sp.clip_or_fallback(clip)
     scale = max(1, min(8, scale))
-    frames = _scene(req)._sprite_renderer.frames(sp, scale, False)
+    frames = _scene(req)._sprite_renderer.frames(sp, scale, c.flip)
     if not frames:
         raise HTTPException(400, "sheet could not be rendered")
     bw, bh = sp.box
     bw, bh = bw * scale, bh * scale
     out = []
-    dur = max(20, round(1000 / max(0.5, c.fps)))
-    for i in (c.frames or [0]):
+    for k, i in enumerate(c.frames or [0]):
         im = frames[max(0, min(len(frames) - 1, i))]
         bg = Image.new("RGB", (bw, bh), (0, 0, 0))
         bg.paste(im, anchor_offset(sp.anchor, bw, bh, im.width, im.height), im)
-        out.append(Frame(bg, dur))
+        out.append(Frame(bg, max(20, round(c.frame_ms(k)))))
     resp = _frames_response(out)
     resp.headers["Cache-Control"] = "no-store"
     return resp

@@ -1099,7 +1099,8 @@ class SceneRunner:
             font = widget_font(widget)
             draw_pixel_text(base, x + max(0, (w - 5) // 2), y + max(0, (h - font.height) // 2), "?", (96, 96, 120), 1, font)
             return
-        frames = self._sprite_renderer.frames(sp, scale, bool(cfg.get("flip")) ^ bool(npc and npc.get("flip")))
+        flip = bool(cfg.get("flip")) ^ bool(npc and npc.get("flip"))
+        frames = self._sprite_renderer.frames(sp, scale, flip)
         if not frames:
             return
 
@@ -1231,15 +1232,12 @@ class SceneRunner:
             state.clip = clip_name
             state.clip_started = now  # a new clip starts from its first frame
 
+        if clip.flip:
+            frames = self._sprite_renderer.frames(sp, scale, not flip) or frames
         n = len(clip.frames)
-        fps = max(0.5, float(clip.fps))
+        i = clip.index_at(at_ms if preview else (now - state.clip_started) * 1000.0)
         if n > 1:
-            t_ms = at_ms if preview else (now - state.clip_started) * 1000.0
-            step = int(t_ms / 1000.0 * fps)
-            i = step % n if clip.loop else min(n - 1, step)
-            self._note_anim(1000.0 / fps, clip.period_ms)
-        else:
-            i = 0
+            self._note_anim(clip.min_frame_ms, clip.period_ms)
         idx = clip.frames[i] if n else 0
         im = frames[max(0, min(len(frames) - 1, idx))]
         # Frames can differ in size (several regions); place this one inside the
