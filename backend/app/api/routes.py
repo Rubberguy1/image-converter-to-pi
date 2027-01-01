@@ -637,6 +637,9 @@ async def get_scene(req: Request):
 
 @router.put("/scene")
 async def put_scene(req: Request, body: dict):
+    """Replace the scene. With `revision` (from any scene answer) it is an edit of
+    that version: refused when the scene has changed since, and the switches stay
+    as they are. Without it, everything is replaced as sent."""
     from ..scene import Scene
 
     runner = _scene(req)
@@ -644,6 +647,11 @@ async def put_scene(req: Request, body: dict):
         scene = Scene.from_json(body)
     except Exception as exc:
         raise HTTPException(400, f"invalid scene: {exc}")
+    if body.get("revision") is not None:
+        if body["revision"] != runner.scene.revision():
+            raise HTTPException(409, "the scene was changed somewhere else in the meantime")
+        scene.enabled = runner.scene.enabled
+        scene.music["enabled"] = runner.music_mode()
     runner.set_scene(scene)
     return {"scene": runner.scene.to_json(), "status": runner.status()}
 
@@ -1139,4 +1147,5 @@ async def status(req: Request):
         },
         "music": _poller(req).status(),
         "wled": _wled(req).status(),
+        "scene": _scene(req).summary(),
     }

@@ -1,5 +1,6 @@
-// Unsaved sprite edits, with undo. Lives outside React so a draft survives
-// leaving the studio, switching sprites, and saves that are still in flight.
+// Unsaved edits, with undo: of sprites (`drafts`) and of the scene
+// (hooks/sceneSync.js). Lives outside React so a draft survives leaving the
+// studio, switching sprites, and saves that are still in flight.
 const LIMIT = 200;       // undo steps kept per sprite
 const COALESCE_MS = 700; // edits with the same tag this close together are one step
 
@@ -35,7 +36,10 @@ export class DraftStore {
   load(id, version, makeDraft) {
     const e = this.get(id);
     if (e && (e.version >= version || e.draft !== e.saved)) return;
-    const draft = makeDraft();
+    this.reset(id, version, makeDraft());
+  }
+  // Start over from the server's copy, whatever was here.
+  reset(id, version, draft) {
     this.put(id, { draft, saved: draft, past: [], future: [], version, tag: null, at: 0 });
   }
 

@@ -13,16 +13,6 @@ list. Bold ones were checked twice.
 
 **Losing work**
 
-- 🟢 **A late first connection wipes the Pi's scene.** The scene is loaded once, when
-  the page opens, and a failure is swallowed. If the Pi answers later, the editor shows
-  an empty scene as if it were the real one, and *Show on panel* saves it over the Pi's
-  (`frontend/src/hooks/useScene.js`). Fix: load again when the first status arrives, and
-  keep Save / Show off until something was loaded.
-- 🟡 **Two open devices overwrite each other.** *Show on panel* sends the whole scene as
-  that device last saw it (`useScene.js`, `toggle`). Fix: switch it on or off without
-  sending the scene, refetch on focus, and refuse stale saves.
-- 🟢 **Edits made while a save is running count as saved**, and so does a scene whose
-  toggle failed (`useScene.js`, `save`, `toggle`, `markSaved`).
 - 🟡 Scenes with a non-Latin name share one file and replace each other
   (`backend/app/scene/model.py`).
 - 🟢 The crop window ignores where you dragged the picture for cover / pixel-lock, and a
@@ -55,8 +45,7 @@ list. Bold ones were checked twice.
 - 🟢 The extension clears the panel when a page navigates within itself
   (`extension/background.js`).
 - 🟢 Screen mirroring freezes when its tab is in the background (`ScreenMirror.jsx`).
-- 🟢 Scene undo skips or repeats steps, and the arrow keys stop working after a click on
-  the canvas (`useScene.js`, `SceneCanvas.jsx`).
+- 🟢 The arrow keys stop working after a click on the scene canvas (`SceneCanvas.jsx`).
 - 🟢 Scene previews can arrive out of order and cost the Pi more than they need to
   (`useScene.js`).
 - 🟢 Number fields in the scene, notification and game-server panels fight typing (the
@@ -137,7 +126,7 @@ list. Bold ones were checked twice.
 - 🟢 **Health/metrics endpoint** *(`/api/status` has some of it)* (refresh rate, CPU temp, current draw estimate).
 - 🟡 **Dockerize the emulator dev environment** for one-command local setup.
 - 🟢 **More tests** — sprites, worlds and the desktop app are covered and run on every
-  push; the imaging pipeline, scenes and the sync coordinators are not.
+  push; the imaging pipeline, most scene widgets and the sync coordinators are not.
 
 ## Sprites
 
@@ -154,6 +143,8 @@ list. Bold ones were checked twice.
 - Desktop Sprite Studio for Linux and Windows ([native/](../native/README.md))
 - Sprite Studio: undo, per-frame durations, flip, Aseprite import, and room for sheets
   with tens of thousands of frames
+- Scenes edited on several devices: changes show up everywhere, and a save never
+  replaces someone else's unseen (`frontend/src/hooks/sceneSync.js`)
 - CI: tests and builds for the backend, the web app and the desktop app
 - Named scenes, and panel geometry in Settings
 

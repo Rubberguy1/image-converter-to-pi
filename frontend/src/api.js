@@ -15,7 +15,7 @@ async function jsonOrThrow(resp) {
     } catch {
       /* ignore */
     }
-    throw new Error(detail);
+    throw Object.assign(new Error(detail), { status: resp.status });
   }
   return resp.json();
 }
@@ -73,6 +73,7 @@ export const api = {
 
   getScene: () => get("/api/scene"),
 
+  // With `revision`: an edit of that version, refused (409) if the Pi has another.
   saveScene: (scene) => send("/api/scene", "PUT", scene),
 
   enableScene: (enabled) => send("/api/scene/enable", "POST", { enabled }),

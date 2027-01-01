@@ -5,6 +5,7 @@ weather refreshes even with no browser open). Stored in data/scene.json.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -75,6 +76,14 @@ class Scene:
             "widgets": [asdict(w) for w in self.widgets],
             "music": {**default_music(), **(self.music or {})},
         }
+
+    def revision(self) -> str:
+        """Names the scene's content, so a device can tell whether the scene it is
+        editing is still the one shown here. The two switches (on the panel, music
+        mode) are left out: flipping them is not an edit."""
+        content = self.to_json()
+        del content["enabled"], content["music"]["enabled"]
+        return hashlib.sha1(json.dumps(content, sort_keys=True).encode()).hexdigest()[:12]
 
     @classmethod
     def from_json(cls, data: dict) -> "Scene":

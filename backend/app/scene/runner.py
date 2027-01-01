@@ -279,10 +279,13 @@ class SceneRunner:
     def music_mode(self) -> bool:
         return bool((self.scene.music or {}).get("enabled"))
 
+    def summary(self) -> dict:
+        """The switches, and which scene this is (see Scene.revision)."""
+        return {"enabled": self.scene.enabled, "music_mode": self.music_mode(), "revision": self.scene.revision()}
+
     def status(self) -> dict:
         return {
-            "enabled": self.scene.enabled,
-            "music_mode": self.music_mode(),
+            **self.summary(),
             "music_blend": round(self._music_blend, 2),
             "widgets": len(self.scene.widgets),
             "weather": self._weather,

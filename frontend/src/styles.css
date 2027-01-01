@@ -978,6 +978,44 @@ button.danger { color: var(--danger); }
   border-top: 1px solid var(--border);
   padding-top: 1rem;
 }
+.conflict-versions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.conflict-versions figure {
+  margin: 0;
+  min-width: 0;
+}
+.conflict-versions img,
+.conflict-versions .placeholder {
+  display: block;
+  width: 100%;
+  height: 180px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.conflict-versions figcaption {
+  margin-top: 0.4rem;
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.conflict-versions figcaption b {
+  color: var(--text);
+}
+.conflict-own {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
 .modal .control input[type="number"] {
   width: 100%;
   padding: 0.45rem;
@@ -1782,6 +1820,9 @@ button.danger { color: var(--danger); }
     padding: 0 1rem 1rem;
     display: flex;
     flex-direction: column;
+  }
+  .conflict-actions {
+    flex-direction: column-reverse;
   }
   .modal-head {
     position: sticky;

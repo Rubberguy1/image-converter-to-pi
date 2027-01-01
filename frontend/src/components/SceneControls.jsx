@@ -49,6 +49,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
       <div className="actions">
         <button
           className="primary"
+          disabled={!sc.loaded}
           onClick={() =>
             sc.save({
               weather_lat: Number(weather.lat),
@@ -64,7 +65,13 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
         </button>
       </div>
       <p className="field-hint save-note">
-        {sc.dirty
+        {!sc.loaded
+          ? sc.loadError
+            ? `Couldn't load the scene from the Pi (${sc.loadError}). Trying again…`
+            : "Loading the scene from the Pi…"
+          : sc.changed
+          ? "Unsaved edits. Another device has changed this scene too; saving asks which version to keep."
+          : sc.dirty
           ? "Unsaved edits — Save (or Show on panel) writes them to the Pi."
           : scene.enabled
           ? "Live on the panel · all changes saved."
@@ -912,7 +919,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
             />
             <button
               className="primary"
-              disabled={!sceneName.trim()}
+              disabled={!sceneName.trim() || !sc.loaded}
               onClick={() => {
                 sc.saveAs(sceneName.trim());
                 setSceneName("");
