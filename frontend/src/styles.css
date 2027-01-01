@@ -689,6 +689,20 @@ body.grabbing .pixel-lock {
   background: #000;
   object-fit: contain;
 }
+.live-panel {
+  width: 100%;
+  text-align: center;
+}
+.live-panel .stale {
+  opacity: 0.45; /* the connection is gone: not what's on the panel any more */
+}
+.live-view .panel-preview {
+  max-width: none;
+}
+.live-view .field-hint {
+  margin-bottom: 0;
+  text-align: center;
+}
 .panel-preview.placeholder {
   display: flex;
   align-items: center;
@@ -2048,6 +2062,9 @@ button.danger { color: var(--danger); }
   max-height: 42vh;
   object-fit: contain;
   image-rendering: pixelated;
+}
+.mhome-preview .live-panel {
+  height: 100%;
 }
 .mhome-preview .placeholder {
   color: var(--muted);

@@ -4,6 +4,7 @@ import Gallery from "./components/Gallery.jsx";
 import SpritesPanel from "./components/SpritesPanel.jsx";
 import WorldsPanel from "./components/WorldsPanel.jsx";
 import SpriteStudio from "./components/studio/SpriteStudio.jsx";
+import LivePanel from "./components/LivePanel.jsx";
 import MusicPanel from "./components/MusicPanel.jsx";
 import WledPanel from "./components/WledPanel.jsx";
 import ScreenMirror from "./components/ScreenMirror.jsx";
@@ -315,6 +316,13 @@ export default function App() {
           </button>
         )}
 
+        <HeaderDropdown label="📺 Live" title="See what's on the panel right now">
+          <h3>📺 On the panel now</h3>
+          <div className="live-view">
+            <LivePanel />
+            <p className="field-hint">{status.now_showing.label}</p>
+          </div>
+        </HeaderDropdown>
         <HeaderDropdown label="🎵 Music" title="Music sync" badge={status.music.enabled}>
           <MusicPanel music={status.music} onChanged={refreshStatus} onToast={showToast} />
         </HeaderDropdown>

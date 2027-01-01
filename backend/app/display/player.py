@@ -12,9 +12,12 @@ current frame's duration.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from PIL import Image
@@ -22,7 +25,9 @@ from PIL import Image
 # While a notification overlay is up we re-composite at this rate so it animates
 # smoothly over whatever's underneath.
 _OVERLAY_TICK = 1.0 / 30.0
+_WATCH_TICK = 1.0 / 60.0  # how often a viewer looks for a new picture
 
+from ..config import settings
 from ..imaging import Frame
 from ..matrix import MatrixDisplay
 
@@ -70,6 +75,8 @@ class Player:
         # content is showing; the NotificationManager pushes/clears it. Above all
         # content, below sleep/identify.
         self._overlay: Image.Image | None = None
+        # What's on the panel, unless the display does that by itself. None: nothing.
+        self._picture: Image.Image | None = None
 
         self._gen = 0
         self._thread = threading.Thread(target=self._run, name="player", daemon=True)
@@ -273,6 +280,21 @@ class Player:
             out.append(Frame(im, f.duration_ms))
         return out
 
+    async def watch(self) -> AsyncIterator[Image.Image]:
+        """What's on the panel now, and then each new picture, as soon as the last one is
+        dealt with (so a slow viewer misses some). While the panels show their numbers, it
+        stays with what was there before."""
+        if (pictures := self._matrix.watch()) is not None:
+            async with aclosing(pictures):
+                async for picture in pictures:
+                    yield picture
+        seen = self  # something it never is
+        while True:
+            if (picture := self._picture) is not seen:
+                seen = picture
+                yield picture if picture is not None else Image.new("RGB", settings.content_size)
+            await asyncio.sleep(_WATCH_TICK)
+
     def now_showing(self) -> NowShowing:
         with self._lock:
             frames, (source, label, media_id) = self._effective_locked()
@@ -345,6 +367,7 @@ class Player:
                     self._wait(_OVERLAY_TICK)
                 else:
                     self._matrix.clear()
+                    self._picture = None
                     self._wait(0.25)
                 continue
 
@@ -373,6 +396,7 @@ class Player:
     def _render(self, image: Image.Image) -> None:
         try:
             self._matrix.set_image(image)
+            self._picture = image
         except Exception:  # never let a render error kill the loop
             log.exception("matrix render failed")
 

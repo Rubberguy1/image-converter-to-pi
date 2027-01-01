@@ -24,6 +24,8 @@ pub enum Message {
     Snapshot {
         /// The way people see it, not the way the panels are wired.
         logical: bool,
+        /// Only for that: answer when it's another one than this, or after a moment.
+        after: Option<u64>,
     },
     Health,
     /// Start over, with the settings that are in the file by now.
@@ -49,6 +51,7 @@ struct Header {
     physical: bool,
     #[serde(default)]
     logical: bool,
+    after: Option<u64>,
     #[serde(default)]
     value: u8,
     #[serde(default)]
@@ -118,6 +121,7 @@ pub fn read(from: &mut impl BufRead) -> io::Result<Option<Message>> {
         "scene" => Message::Scene(Update::parse(&line, &pixels).map(Box::new)),
         "snapshot" => Message::Snapshot {
             logical: header.logical,
+            after: header.after,
         },
         "health" => Message::Health,
         "restart" => Message::Restart,

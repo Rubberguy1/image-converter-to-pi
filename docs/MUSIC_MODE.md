@@ -105,5 +105,5 @@ the matrix refresh thread is being starved. On the Pi:
    disc* on a Pi 3 (the disc animates every frame).
 
 In the browser emulator, "full speed then slow" is usually the emulator's own
-JPEG/WebSocket stream lagging, not the compositor — the live mirror in the app
-is a better judge.
+JPEG/WebSocket stream lagging, not the compositor — **📺 Live** in the app is a
+better judge.

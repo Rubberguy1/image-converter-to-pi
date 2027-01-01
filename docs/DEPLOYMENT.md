@@ -54,7 +54,7 @@ frontend build**. Confirm it's up: `curl http://raspberrypi.local:8000/api/statu
 ### 2. Elsewhere — run the frontend. Pick one:
 
 **A) Docker (recommended).** A container serves the UI and reverse-proxies
-`/api` (and the screen-mirror WebSocket) to your Pi — so the browser only ever
+`/api` (and its WebSockets) to your Pi — so the browser only ever
 talks to the container (same origin: **no CORS, no HTTPS/mixed-content issues**).
 
 ```bash
@@ -92,7 +92,7 @@ Change or clear the backend later from the **🖧 chip** in the header.
 |---|---|---|
 | Browser talks to | the proxy (same origin) | the Pi directly (cross-origin) |
 | CORS | not involved | backend already allows all origins |
-| Screen mirror WS | proxied — just works | connects to the Pi directly |
+| WebSockets (screen mirror, live view) | proxied — just works | connects to the Pi directly |
 | HTTPS / mixed content | not an issue | frontend-HTTPS + Pi-HTTP is blocked by browsers |
 
 **Prefer the reverse-proxy (Docker) approach** unless you specifically need a

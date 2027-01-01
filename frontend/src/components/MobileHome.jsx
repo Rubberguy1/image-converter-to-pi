@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import Icon from "./Icon.jsx";
+import LivePanel from "./LivePanel.jsx";
 import ScenePreview from "./ScenePreview.jsx";
 import RangeInput from "./RangeInput.jsx";
 import HeaderDropdown from "./HeaderDropdown.jsx";
@@ -38,6 +39,7 @@ function Brandmark() {
 // brightness, and music sync.
 export default function MobileHome({ sc, status, dims, onToast, onChanged, goEditor }) {
   const enabled = sc.scene.enabled;
+  const preview = <ScenePreview preview={sc.preview} alt="your scene" empty={<div className="placeholder">…</div>} />;
   const [bright, setBright] = useState(status.matrix.brightness ?? 70);
   const setBrightness = (v) => {
     setBright(v);
@@ -66,7 +68,7 @@ export default function MobileHome({ sc, status, dims, onToast, onChanged, goEdi
           <span className="muted small mhome-dims">{dims.cols}×{dims.rows}</span>
         </div>
         <div className="mhome-preview">
-          <ScenePreview preview={sc.preview} alt="live panel" empty={<div className="placeholder">…</div>} />
+          {enabled && !sc.asleep ? <LivePanel className="">{preview}</LivePanel> : preview}
         </div>
         <div className="mhome-actions">
           <button className="primary" onClick={goEditor}>

@@ -321,8 +321,8 @@ most of the time, so nearly all the gain is here.
   after a crash of the engine, and is there before Python after a power cut.
 - [ ] On the Pi: run `app.bench`, which now measures the engine too, and look at it.
 
-**Phase 4: previews in the browser.** WebAssembly build, live pixel mirror. The previews are
-built; they work with and without the engine on the Pi.
+**Phase 4: previews in the browser.** WebAssembly build, live pixel mirror. Built; works
+with and without the engine on the Pi.
 - *Go if* editing a scene adds no load to the Pi.
 - [x] Next to none. The Pi describes the scene and sends what's new in it; the browser
   draws. One edit of the village on a rainy night, on a PC:
@@ -336,7 +336,12 @@ built; they work with and without the engine on the Pi.
 - [x] Dragging shows at once and asks the Pi nothing until you stop.
 - [x] The same pixels as Python and the engine, in the same made-up scenes.
 - [x] The music view too, since the engine plays it (phase 5).
-- [ ] The live mirror: the panel's real pixels over a WebSocket, in place of a GIF.
+- [x] The live mirror: the panel's real pixels over a WebSocket, in place of a GIF, with the
+  engine and without. The browser asks for each picture and gets what changed since the last
+  one, at most 30 times a second. A page that nobody looks at costs nothing. On a PC, over
+  the village on a rainy night, with the engine: 30 pictures a second, never more than 40 ms
+  apart, about 1 KB each; one viewer takes 2.7 % of a core from the app and 0.5 % from the
+  engine.
 
 **Phase 5: remaining widgets**, then delete the Python compositor.
 - [x] Music mode: the cover, the spinning disc, the visualizer, the bars, the title and the

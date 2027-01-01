@@ -157,7 +157,8 @@ list. Bold ones were checked twice.
 - True-circle spinning disc (correct on non-square panels)
 - Panel-based geometry (panels wide/tall), orientation, and power/PSU estimate
 - Settings menu (panel layout + color/flicker tuning + credentials + WLED), live apply
-- Live panel mirror in the music panel
+- Live view of the panel (📺 Live, the phone's home screen, the music panel): the real
+  picture as it happens, with notifications and everything
 - WLED power sync (panel ↔ lights, HTTP)
 - Screen mirror (browser screen capture → WebSocket → panel, live)
 - Custom scenes: background + placeable clock / text / weather / value widgets,

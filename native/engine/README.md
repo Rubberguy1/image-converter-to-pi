@@ -74,13 +74,13 @@ A Unix socket (`/run/pixel-pusher/engine.sock`), one JSON object per line. If it
 | `scene` | A scene to play; see below |
 | `brightness` | `value`, 0–100 |
 | `map` | `cells`: which panel hangs where, and how it's turned |
-| `snapshot`, `health` | Asks for the answers below. `logical: true`: the picture as people see it, not as the panels are wired. |
+| `snapshot`, `health` | Asks for the answers below. `logical: true`: the picture as people see it, not as the panels are wired. To watch the panel, add `after`, the `number` of the last picture: the answer comes when there's another one. That holds up what follows on the same connection, so watch on one of its own. |
 | `restart` | Ends the program so it starts again with new settings (systemd starts it) |
 
 | From the engine | |
 |---|---|
 | `hello` | On connecting: `protocol`, `version`, `panel`, the `config` it runs with, and a `problem` if the panel can't be used |
-| `snapshot` | `width`, `height` and the pixels that are on the panel now |
+| `snapshot` | `width`, `height` and the pixels that are on the panel now. If `logical`, also the `number` of the picture. Only that if there was no other one than `after` within a second. |
 | `health` | `frames`, `draw_ms`, `refresh_hz`, `lowest_refresh_hz`, and what's going on in the `scene` |
 | `refused` | The `reason` a scene makes no sense. The app then draws it itself. |
 

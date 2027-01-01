@@ -28,9 +28,11 @@ pub fn serve(listener: UnixListener, show: Arc<Show>, hello: Value) {
         };
         let (show, hello) = (show.clone(), hello.clone());
         thread::spawn(move || {
-            let result = talk(id, stream, &show, &hello);
+            let mut watches = true;
+            let result = talk(id, stream, &show, &hello, &mut watches);
             show.gone(id);
             match result {
+                _ if watches => {}
                 Ok(()) => {
                     eprintln!("app {id} disconnected; the panel keeps showing what it showed")
                 }
@@ -40,13 +42,24 @@ pub fn serve(listener: UnixListener, show: Arc<Show>, hello: Value) {
     }
 }
 
-fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<()> {
+/// `watches` stays true if it only ever looks at the panel. That comes and goes with every
+/// page that shows it, so it isn't worth a line in the log.
+fn talk(
+    id: u64,
+    stream: UnixStream,
+    show: &Show,
+    hello: &Value,
+    watches: &mut bool,
+) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut to = stream.try_clone()?;
     let mut from = BufReader::with_capacity(64 * 1024, stream);
-    eprintln!("app {id} connected");
     send(&mut to, hello, &[])?;
     while let Some(message) = protocol::read(&mut from)? {
+        if *watches && !matches!(message, Message::Snapshot { .. }) {
+            *watches = false;
+            eprintln!("app {id} connected");
+        }
         match message {
             Message::Content(content) => show.set_content(content),
             Message::Overlay(overlay) => show.set_overlay(id, overlay),
@@ -58,15 +71,22 @@ fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<(
                 let answer = json!({"type": "refused", "reason": reason});
                 send(&mut to, &answer, &[])?;
             }
-            Message::Snapshot { logical } => {
-                let picture = if logical { show.canvas() } else { show.shown() };
-                let header = json!({
-                    "type": "snapshot",
-                    "width": picture.width,
-                    "height": picture.height,
-                    "bytes": picture.rgb.len(),
-                });
-                send(&mut to, &header, &picture.rgb)?;
+            Message::Snapshot { logical, after } => {
+                let (number, picture) = if logical {
+                    let (number, picture) = show.canvas(after);
+                    (Some(number), picture)
+                } else {
+                    (None, Some(show.shown()))
+                };
+                let mut header = json!({"type": "snapshot", "number": number});
+                let mut pixels = vec![];
+                if let Some(picture) = picture {
+                    header["width"] = picture.width.into();
+                    header["height"] = picture.height.into();
+                    header["bytes"] = picture.rgb.len().into();
+                    pixels = picture.rgb;
+                }
+                send(&mut to, &header, &pixels)?;
             }
             Message::Health => {
                 let scene = show.scene_status();

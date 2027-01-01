@@ -7,6 +7,7 @@ imports a hardware-specific module.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 
 from PIL import Image
 
@@ -27,6 +28,11 @@ class MatrixDisplay(ABC):
 
     def picture(self) -> Image.Image | None:
         """What's on a display that plays scenes, if it can tell. May take a moment."""
+        return None
+
+    def watch(self) -> AsyncIterator[Image.Image] | None:
+        """For a display that decides by itself when its picture changes: each new one, as
+        soon as the last one is dealt with."""
         return None
 
     def scene_status(self) -> dict | None:

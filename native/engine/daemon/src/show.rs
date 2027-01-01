@@ -18,10 +18,14 @@ const MEASURE_EVERY: Duration = Duration::from_secs(1);
 /// ...and not at all while pictures follow each other faster than this.
 const BUSY: Duration = Duration::from_millis(25);
 const MEASUREMENTS: usize = 30;
+/// How long someone who watches waits for the next picture before hearing there's none.
+const NOTHING_NEW: Duration = Duration::from_secs(1);
 
 pub struct Show {
     state: Mutex<State>,
     changed: Condvar,
+    /// There's another picture, for those who watch.
+    drawn: Condvar,
     /// The picture that's on the panel, in the order it's wired in.
     shown: Mutex<Picture>,
     health: Mutex<Health>,
@@ -29,6 +33,8 @@ pub struct Show {
 
 struct State {
     stage: Stage,
+    /// Counts the pictures it drew that differ from the one before.
+    number: u64,
     /// Which connection the notification came from, and which the scene.
     overlay_from: u64,
     scene_from: u64,
@@ -71,6 +77,7 @@ impl Show {
         Self {
             state: Mutex::new(State {
                 stage,
+                number: 0,
                 overlay_from: 0,
                 scene_from: 0,
                 brightness: 70,
@@ -78,6 +85,7 @@ impl Show {
                 stop: false,
             }),
             changed: Condvar::new(),
+            drawn: Condvar::new(),
             shown,
             health: Mutex::default(),
         }
@@ -138,9 +146,15 @@ impl Show {
         lock(&self.shown).clone()
     }
 
-    /// The same, the way people see it.
-    pub fn canvas(&self) -> Picture {
-        lock(&self.state).stage.canvas().clone()
+    /// The same, the way people see it, and its number. To watch the panel: with the number
+    /// of the last picture, this waits for another one. None: there's none for now.
+    pub fn canvas(&self, after: Option<u64>) -> (u64, Option<Picture>) {
+        let (state, _) = self
+            .drawn
+            .wait_timeout_while(lock(&self.state), NOTHING_NEW, |s| after == Some(s.number))
+            .unwrap_or_else(|e| e.into_inner());
+        let new = after != Some(state.number);
+        (state.number, new.then(|| state.stage.canvas().clone()))
     }
 
     pub fn scene_status(&self) -> Option<serde_json::Value> {
@@ -187,11 +201,16 @@ impl Show {
                     .draw(now, &clock::local(), &mut picture)
                     .map(|wait| now + wait);
                 let wanted = state.brightness;
+                let differs = current != picture;
+                if differs {
+                    state.number += 1;
+                    self.drawn.notify_all();
+                }
                 drop(state);
                 let took = clock::now() - now;
 
                 let brighter = brightness != Some(wanted);
-                if brighter || current != picture {
+                if brighter || differs {
                     if brighter {
                         panel.set_brightness(wanted);
                         brightness = Some(wanted);
@@ -314,6 +333,33 @@ mod tests {
             }
             assert_eq!(show.health().frames, 3);
             assert_eq!(show.shown().rgb, [5; 3]);
+        });
+    }
+
+    #[test]
+    fn whoever_watches_gets_each_new_picture_once() {
+        with_show(|show, panel| {
+            panel.recv_timeout(SOON).unwrap();
+            let (black, picture) = show.canvas(None);
+            assert_eq!(picture.unwrap().rgb, [0; 3]);
+
+            let started = Instant::now();
+            assert_eq!(show.canvas(Some(black)), (black, None));
+            assert!(started.elapsed() >= NOTHING_NEW);
+
+            thread::scope(|scope| {
+                let waiting = scope.spawn(|| (show.canvas(Some(black)), Instant::now()));
+                thread::sleep(Duration::from_millis(50));
+                show.set_brightness(20); // not another picture
+                thread::sleep(Duration::from_millis(50));
+                let set = Instant::now();
+                show.set_content(clip(0, &[7]));
+                let ((number, picture), at) = waiting.join().unwrap();
+                assert_eq!((number, picture.unwrap().rgb), (black + 1, vec![7; 3]));
+                assert!(at > set && at - set < NOTHING_NEW / 2);
+            });
+            // One from before the engine was restarted counts as another.
+            assert!(show.canvas(Some(black + 99)).1.is_some());
         });
     }
 

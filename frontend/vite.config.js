@@ -28,7 +28,7 @@ export default defineConfig({
   server: {
     host: true,
     proxy: {
-      // ws: true proxies the screen-mirror WebSocket (/api/stream/ws) too, so
+      // ws: true proxies the WebSockets (/api/stream/ws, /api/display/live) too, so
       // running the dev server on your PC (localhost = a secure context, which
       // screen capture requires) can stream to a real Pi backend.
       "/api": { target: apiTarget, ws: true },

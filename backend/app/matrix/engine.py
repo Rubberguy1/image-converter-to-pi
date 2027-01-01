@@ -6,6 +6,7 @@ busy, restarting or gone. If the engine isn't there, the app runs on and keeps t
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import socket
 import threading
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from concurrent.futures import CancelledError, Future
 
 from PIL import Image
@@ -183,6 +185,27 @@ class EngineDriver(MatrixDisplay):
             return answer.result(_ANSWER_WITHIN)
         except (TimeoutError, CancelledError):
             return None
+
+    async def watch(self) -> AsyncIterator[Image.Image]:
+        """Over a connection of its own, so that the scene never waits for a viewer. Keeps
+        trying while the engine is away."""
+        while True:
+            try:
+                answers, questions = await asyncio.open_unix_connection(settings.matrix_engine_socket)
+                try:
+                    await answers.readline()  # hello
+                    ask, number = {"type": "snapshot", "logical": True}, None
+                    while True:
+                        questions.write(json.dumps({**ask, "after": number}).encode() + b"\n")
+                        answer = json.loads(await answers.readline())
+                        number = answer["number"]
+                        if size := answer.get("bytes"):
+                            pixels = await answers.readexactly(size)
+                            yield Image.frombytes("RGB", (answer["width"], answer["height"]), pixels)
+                finally:
+                    questions.close()
+            except (OSError, EOFError, ValueError):
+                await asyncio.sleep(_RETRY)
 
     def close(self) -> None:
         """Leaves the panel as it is: the engine keeps it lit while the app restarts."""

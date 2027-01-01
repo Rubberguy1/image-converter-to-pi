@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 from .. import perf, power, settings_store, updater
 from ..config import settings
-from ..display import Player
+from ..display import Player, send_live
 from ..imaging import Frame, render_to_frames, simulate_bit_depth
 from ..library import LibraryStore, MediaItem
 from ..library.store import RenderSettings
@@ -400,6 +400,12 @@ async def display_current(req: Request):
     resp = await asyncio.to_thread(lambda: _frames_response(_simulate_panel(frames)))
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+@router.websocket("/display/live")
+async def display_live(ws: WebSocket):
+    """What's on the panel, as it happens (see display/live.py)."""
+    await send_live(ws, ws.app.state.player)
 
 
 @router.post("/brightness")
