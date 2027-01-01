@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
+import app.scene.runner as runner_mod
 from app.api.routes import router
 from app.music.base import NowPlaying
 from app.scene.model import Background, Scene, Widget
@@ -24,9 +25,9 @@ class Editor:
         self.runner, self.viewer = runner, viewer
         self.has, self.size, self.seen = [], None, ""
 
-    def ask(self, scene, selected=None):
+    def ask(self, scene, selected=None, music=False):
         answer = asyncio.run(self.runner.previews.describe(
-            scene, self.viewer, selected, size=self.size, has=self.has, seen=self.seen))
+            scene, self.viewer, selected, music=music, size=self.size, has=self.has, seen=self.seen))
         if answer is None:
             return None
         line, _, pixels = answer.partition(b"\n")
@@ -124,19 +125,38 @@ def test_says_when_to_ask_again(town):
     assert me.ask(open_village(town, "12:00")[0]).again == LATER
 
 
-def test_the_music_view_is_drawn_here(town):
+def test_the_music_view(town, monkeypatch):
     art = Image.new("RGB", (8, 8), (200, 10, 10))
     buffer = io.BytesIO()
     art.save(buffer, "PNG")
-    r = town.runner
-    r._music = Mock(now_playing=lambda: NowPlaying(True, title="a", album="b"), art_bytes=buffer.getvalue)
-    r._submit_music_render = lambda key, fn: r._music_cache.setdefault(key, fn())
-    scene = Scene(widgets=[text()], music={"enabled": True})
-    me = Editor(r)
-    me.ask(Scene(widgets=[text()]))  # music mode is off: fine
-    with pytest.raises(CantPreview):
-        me.ask(scene)
-        me.ask(scene)  # the art is there from the second time on
+    r, track = town.runner, NowPlaying(False)
+    r._music = Mock(now_playing=lambda: track, art_bytes=buffer.getvalue)
+    scene, me = Scene(widgets=[text()], music={"enabled": True, "waveform": "live"}), Editor(r)
+
+    def view(**more):
+        plan = me.ask(scene, **more)
+        return next((layer for layer in plan.layers if layer["kind"] == "music"), None), plan
+
+    layer, plan = view()
+    assert layer is None and plan.again == SOON  # a track can start
+    layer, _ = view(music=True)
+    assert layer["title"]["lines"][0][0] == "No track" and not layer["made_up"]
+
+    track = NowPlaying(True, title="a", album="b")
+    layer, plan = view()  # waits for the art, without being asked twice
+    assert layer["title"]["lines"][0][0] == "a" and layer["up"] and layer["seconds"] == 0
+    assert layer["picture"] in plan.new
+    monkeypatch.setattr(runner_mod, "current_levels", lambda: [0.1] * 16)
+    layer, plan = view()
+    assert layer["levels"] is None and layer["made_up"] and not plan.new
+
+    scene.music["enabled"] = False
+    layer, plan = view()
+    assert layer is None and plan.again is None
+    assert r._music_blend == 0 and r._music_last_art is None  # the panel has nothing to do with it
+
+    scene.music.update(enabled=True, transition_ms="soon")
+    assert me.ask(scene) is None  # makes no sense, so it's still the scene from before
 
 
 def test_first_plan_of_a_world_waits_for_its_map(town):

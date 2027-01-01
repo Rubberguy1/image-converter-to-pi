@@ -11,7 +11,7 @@ comes next: [performance architecture](../../docs/superpowers/specs/2026-12-31-p
 | Folder | What's in it |
 |---|---|
 | `draw/` | Pictures, animations, the overlay, and how panels are arranged. No files, clock or hardware, so it also builds for the browser. |
-| `draw/src/scene/` | Scenes: worlds and who lives there, characters, speech bubbles, daylight, weather. |
+| `draw/src/scene/` | Scenes: worlds and who lives there, characters, speech bubbles, daylight, weather, music mode. |
 | `daemon/` | The program: socket, settings, timing, and the matrix library. |
 | `web/` | `draw/` for the web app, which previews scenes with it. |
 | `virtual-panel/` | A pretend panel for tests. |
@@ -101,13 +101,16 @@ daylight, lamps, rain.
 ```
 
 - `layers`, from back to front, is always the whole scene. Kinds: `fill`, `picture` (anything
-  the app drew), `sprite` and `world`. The fields are in `draw/src/scene/`.
+  the app drew), `sprite`, `world` and `music` (music mode's view, over all before it). The fields are in `draw/src/scene/`.
 - `parts` are what the layers use, by name, and only those the engine doesn't have yet. Their
   pixels follow the line in the same order. Kinds: `picture`, `sprite`, `map` and `font`. A
   part no layer uses any more is forgotten.
 - Whoever is in the scene before and after a change carries on where they were. That's also
   true when the app restarts, because characters and maps keep their names.
-- When the app goes away, people stop talking and live on.
+- `music` says what's playing and whether the view should be `up`. The engine fades it in
+  and out, turns the disc, scrolls the title and moves the bars. What's entirely behind it
+  only moves on four times a second.
+- When the app goes away, people stop talking and live on, and the music view fades away.
 - The app saves the last scene as `backend/data/engine-scene.bin`, a `scene` message. The
   engine starts with it, so after a power cut there's something to see before the app is up.
 

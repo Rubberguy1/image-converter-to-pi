@@ -1,7 +1,7 @@
 """Previews for the editor, played by the browser with the engine's own drawing code
 (frontend/src/engine). Here a scene is only described, which costs the Pi next to nothing;
 drawing it took up to 60 frames for every edit. SceneRunner.render_animation still does that
-for what can't be described: the music view, and browsers that can't play previews.
+for browsers that can't play previews.
 """
 from __future__ import annotations
 
@@ -38,9 +38,11 @@ class PreviewPlanner(Planner):
         self._prefix = f"{secrets.token_hex(4)}/"  # a browser can outlive us, and must not mix up names
         self._selected: str | None = None
         self._npcs: dict = {}
+        self._music = False
 
-    def preview(self, scene: Scene, selected: str | None) -> ScenePlan:
-        self._selected, self._npcs = selected, self._runner._npc_links(scene)
+    def preview(self, scene: Scene, selected: str | None, music: bool = False) -> ScenePlan:
+        """`music`: show the music view, whatever is playing."""
+        self._selected, self._npcs, self._music = selected, self._runner._npc_links(scene), music
         try:
             plan = self.plan(scene)
         except (TooBig, ValueError) as exc:
@@ -50,10 +52,16 @@ class PreviewPlanner(Planner):
         return plan
 
     def _arrange(self, scene):
-        arranged = self._runner._arrange(scene, at_ms=0)
-        if arranged[-1]:
-            raise CantPreview  # the music view moves all the time, and only we can draw it
-        return arranged
+        return self._runner._arrange(scene, at_ms=0, music_preview=self._music)
+
+    def _music_view(self, music: dict) -> dict:
+        return {**super()._music_view(music), "seconds": 0.0}  # there at once
+
+    def _hears(self, mm: dict) -> tuple[None, bool]:
+        """Real levels would come too seldom to look like anything. If there are some, the
+        made-up ones show what they'll look like."""
+        levels, made_up = self._runner._music_levels(mm)
+        return None, made_up or levels is not None
 
     def _intent(self, widget, sp) -> dict:
         """Idle, with the sample text to see where the bubble goes. Who lives in a world
@@ -77,18 +85,19 @@ class Previews:
         self._planners: OrderedDict[str, PreviewPlanner] = OrderedDict()
 
     async def describe(
-        self, scene: Scene, viewer: str = "", selected: str | None = None, *,
+        self, scene: Scene, viewer: str = "", selected: str | None = None, *, music: bool = False,
         size=None, has=(), seen: str = "", compress: bool = False,
     ) -> bytes | None:
         """A `scene` message like the engine gets, for an editor that already `has` some
         parts, with what scenePlayer.js needs besides. None if it's what the editor has
         `seen` last. Raises CantPreview."""
         await self._runner.maps_ready(scene)
+        await self._runner.art_ready(scene, music)
         planner = self._planners.pop(viewer, None) or PreviewPlanner(self._runner)
         self._planners[viewer] = planner
         while len(self._planners) > MOST_VIEWERS:
             self._planners.popitem(last=False)
-        plan = planner.preview(scene, selected)
+        plan = planner.preview(scene, selected, music)
 
         content = self._runner.content_size
         if size is None or tuple(size) != content:
@@ -102,7 +111,7 @@ class Previews:
             "parts": [p.message() for p in new], "layers": plan.layers,
             "size": content, "has": list(plan.parts), "seen": name,
             "at": [w and {"id": w.id, "x": w.x, "y": w.y} for w in plan.widgets],
-            "again": self._again(plan), "clock": [time.time(), local.tm_gmtoff],
+            "again": self._again(plan, scene), "clock": [time.time(), local.tm_gmtoff],
         }
 
         def message() -> bytes:
@@ -112,7 +121,7 @@ class Previews:
         return await asyncio.to_thread(message)
 
     @staticmethod
-    def _again(plan: ScenePlan) -> float | None:
-        if any(layer.get("live") for layer in plan.layers):
-            return SOON
+    def _again(plan: ScenePlan, scene: Scene) -> float | None:
+        if any(layer.get("live") for layer in plan.layers) or (scene.music or {}).get("enabled"):
+            return SOON  # with music mode on, a track can start
         return LATER if any(layer["kind"] in ("sprite", "world") for layer in plan.layers) else None

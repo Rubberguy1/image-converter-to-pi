@@ -60,6 +60,11 @@ _PLAN_INTERVAL = 0.1   # how soon the engine hears that something happened
 LAST_SCENE = DATA_DIR / "engine-scene.bin"
 _LAST_SCENE_AFTER = 30.0
 _LAST_SCENE_BYTES = 16 * 1024 * 1024
+_ART_PATIENCE = 5.0    # seconds the last song stays up while the next one's art isn't ready
+_TITLE_COLORS = ((255, 255, 255), (200, 204, 214))  # title, artist
+# The engine has the same two (native/engine/draw/src/scene/music.rs):
+_UNSEEN_EVERY = 0.25   # seconds between steps of a scene that's entirely behind the music view
+_EASE = 12.0           # how fast the bars follow what's heard: all the way in 1/12 s
 _TOUR_SECONDS = 20.0  # how long the camera rests on each shot when touring
 _OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
 
@@ -198,10 +203,10 @@ class SceneRunner:
         # Album-art palettes for the visualizer, keyed by track.
         self._palette_cache: dict[str, tuple] = {}
         self._viz_ramps: dict[tuple, Image.Image] = {}  # by size
-        # Music view: the last fully-rendered art layer (per track) so a cache
-        # hiccup never fades the view out; pre-rendered marquee text masks.
-        self._music_ready_key = None
-        self._music_last_view: tuple | None = None
+        # Music view: the art that was there last (see _music_art), the audio levels as
+        # they're shown, and since when; pre-rendered marquee text masks.
+        self._music_last_art: tuple | None = None
+        self._heard: tuple[list[float], float] = ([], 0.0)
         self._marquee_cache: dict[tuple, Image.Image] = {}
         # The last frame (or plan, see below) given to the player — identical ones
         # are skipped.
@@ -224,9 +229,13 @@ class SceneRunner:
         self.previews = Previews(self)
         # Music mode is a per-scene setting (scene.music). While a track plays
         # the composite crossfades into the fullscreen music view; this is the
-        # current blend (0 = scene, 1 = music view) and when it was last stepped.
+        # current blend (0 = scene, 1 = music view), when it was last stepped, whether it
+        # has arrived, and the track that's shown (np, art, key).
         self._music_blend = 0.0
         self._blend_at = time.monotonic()
+        self._blend_rests = True
+        self._music_shown: tuple | None = None
+        self._beneath: tuple[float, Image.Image | None] = (0.0, None)  # the scene, and when it was drawn
 
     # --- lifecycle ---
     async def start(self) -> None:
@@ -561,9 +570,30 @@ class SceneRunner:
         `at_ms` overrides the animation clock so a whole loop can be rendered.
         `music_preview` forces the music-mode view (editor design aid)."""
         cw, ch = self._settings.content_size
+        widgets, on_top, npcs, info = self._arrange(scene, at_ms, music_preview)
+        live, now = at_ms is None, time.monotonic()
+        if live and info and info["blend"] >= 1 and self._beneath[1] and now - self._beneath[0] < _UNSEEN_EVERY:
+            base = self._beneath[1]  # nobody sees it, so it only has to keep going
+        else:
+            base = self._draw_widgets(scene, widgets, npcs, cw, ch, at_ms)
+            if live:
+                self._beneath = (now, base)
+        if info:
+            try:
+                base = self._music_compose(base, info)
+            except Exception:
+                log.debug("music mode render failed", exc_info=True)
+            for widget in on_top:
+                try:
+                    self._draw_sprite(base, widget, at_ms, music_up=True)
+                except Exception:
+                    log.debug("widget %s draw failed", widget.id, exc_info=True)
+        return base
+
+    def _draw_widgets(self, scene: Scene, widgets: list, npcs: dict, cw: int, ch: int, at_ms) -> Image.Image:
+        """The scene itself, without the music view and what's on top of that."""
         base = self._background(scene.background, cw, ch, at_ms)
         ctx = self._context()
-        widgets, on_top, npcs, info = self._arrange(scene, at_ms, music_preview)
         for widget in widgets:
             try:
                 if widget.type == "image":
@@ -580,16 +610,6 @@ class SceneRunner:
                     draw_widget(base, widget, ctx, cw, ch)
             except Exception:
                 log.debug("widget %s draw failed", widget.id, exc_info=True)
-        if info:
-            try:
-                base = self._music_compose(base, info)
-            except Exception:
-                log.debug("music mode render failed", exc_info=True)
-            for widget in on_top:
-                try:
-                    self._draw_sprite(base, widget, at_ms, music_up=True)
-                except Exception:
-                    log.debug("widget %s draw failed", widget.id, exc_info=True)
         return base
 
     def _context(self) -> dict:
@@ -625,129 +645,176 @@ class SceneRunner:
 
     # --- music mode: crossfade the scene into fullscreen now-playing art ---
     def _music_blend_step(self, scene: Scene, at_ms, music_preview: bool) -> dict | None:
-        """Advance the crossfade for this render and return what the compose
-        step needs (blend, track, art), or None when music mode is off."""
+        """Advance the crossfade for this render and return what's needed to show the
+        music view (blend, track, art), or None when music mode is off."""
         mm = {**default_music(), **(scene.music or {})}
-        if not mm.get("enabled") and not music_preview:
-            return None
         preview = at_ms is not None
+        if not mm.get("enabled") and not music_preview:
+            if not preview:
+                self._music_blend, self._blend_rests, self._music_shown = 0.0, True, None
+            return None
         cw, ch = self._settings.content_size
         np = self._music.now_playing() if self._music else None
-        art = self._music.art_bytes() if self._music else None
-        playing = bool(np and np.playing and art)
-        key = np.track_key if playing else None
-
+        playing = bool(np and np.playing)
+        art = self._music.art_bytes() if playing else None
+        track = (np, art, np.track_key) if art else None
         # Is the fullscreen art ready? (rendered off-loop; kicks off the render)
-        ready = False
-        if playing:
-            style = mm.get("style")
-            if style == "visualizer":
-                ready = True
-            elif style == "disc":
-                ready = self._music_disc_frame(art, cw, ch, key, at_ms) is not None
-            else:
-                ready = self._music_tile(art, cw, ch, "cover", key) is not None
-            if ready:
-                self._music_ready_key = key
-            elif self._music_ready_key == key and self._music_last_view is not None:
-                ready = True  # a cache eviction must not fade the view out
-        fps = max(1.0, float(mm.get("fps", 12) or 12))
+        ready = bool(track) and (mm.get("style") == "visualizer"
+                                 or self._music_art(mm, cw, ch, track, remember=not preview) is not None)
+        fade = mm.get("transition_ms")
+        seconds = max(0.05, float(800 if fade is None else fade) / 1000.0)
 
         if preview:
-            blend = 1.0 if (music_preview or ready) else 0.0
+            up, blend = True, 1.0 if (music_preview or ready) else 0.0
         else:
-            target = 1.0 if ready else 0.0
             now = time.monotonic()
-            dt = min(0.5, max(0.0, now - self._blend_at))
+            if ready:
+                self._music_shown = track
+            elif playing and self._music_blend > 0 and now - self._track_changed_at < _ART_PATIENCE:
+                ready = True  # the next song: this one stays until its art is there
+            track = self._music_shown  # also while it fades out
+            up, target = ready, 1.0 if ready else 0.0
+            # It may be a while since the last frame if nothing moved: start with a step,
+            # not with a jump.
+            dt = 1 / 60 if self._blend_rests else min(0.5, max(0.0, now - self._blend_at))
             self._blend_at = now
-            step = dt / max(0.05, float(mm.get("transition_ms", 800) or 800) / 1000.0)
+            step = dt / seconds
             delta = max(-step, min(step, target - self._music_blend))
-            self._music_blend = max(0.0, min(1.0, self._music_blend + delta))
-            blend = self._music_blend
-            if blend != target:
-                self._note_anim(1000.0 / max(fps, 20.0), 0)  # keep the crossfade smooth
-            if blend > 0:
-                self._note_anim(1000.0 / fps, 0)  # waveform / marquee / visualizer liveness
-        return {"blend": blend, "mm": mm, "np": np if playing else None, "art": art if playing else None,
-                "key": key, "cw": cw, "ch": ch, "at_ms": at_ms}
+            self._music_blend = blend = max(0.0, min(1.0, self._music_blend + delta))
+            self._blend_rests = blend == target
+            if blend <= 0:
+                self._music_shown = None
+        return {"blend": blend, "up": up, "seconds": seconds, "mm": mm, "track": track, "cw": cw, "ch": ch, "at_ms": at_ms}
+
+    def _music_art(self, mm: dict, cw: int, ch: int, track: tuple, remember: bool = False) -> tuple | None:
+        """The fullscreen art of a track (np, art, key) as (name, images, durations, total
+        ms), or None until it's ready. When it drops out of the cache, or another style is
+        picked, what was there before stays meanwhile: that must not fade the view out."""
+        _, art, key = track
+        if mm.get("style") == "disc":
+            clip = self._music_disc(art, cw, ch, key)
+        else:
+            tile = self._music_tile(art, cw, ch, "cover", key)
+            clip = ([tile], [0], 0) if tile is not None else None
+        if clip is None:
+            last = self._music_last_art
+            return last if last and last[0][0] == key and last[0][2:] == (cw, ch) else None
+        named = ((key, str(mm.get("style")), cw, ch), *clip)
+        if remember:
+            self._music_last_art = named
+        return named
 
     def _music_compose(self, base: Image.Image, info: dict) -> Image.Image:
         """Blend the music view over the composited scene by `info['blend']`."""
         blend = info["blend"]
-        view = self._music_view(info["mm"], info["cw"], info["ch"], info["np"], info["art"], info["key"], info["at_ms"])
+        if info["at_ms"] is None:
+            # How often the waveform, the marquee and the visualizer move on. The
+            # crossfade has to be smooth whatever that is.
+            fps = self._music_fps(info["mm"])
+            self._note_anim(1000.0 / (fps if blend >= 1 else max(fps, 20.0)), 0)
+        view = self._music_view(info["mm"], info["cw"], info["ch"], info["track"], info["at_ms"])
         if blend >= 1:
             return view
         return Image.blend(base.convert("RGB"), view.convert("RGB"), blend)
 
-    def _music_view(self, mm: dict, cw: int, ch: int, np, art, key, at_ms) -> Image.Image:
+    def _music_view(self, mm: dict, cw: int, ch: int, track: tuple | None, at_ms) -> Image.Image:
         """The fullscreen music layer: album art cropped to the panel (or the
-        spinning disc), an optional dim, an optional waveform, and the title."""
+        spinning disc), an optional dim, an optional waveform, and the title. The engine
+        draws the same in native/engine/draw/src/scene/music.rs."""
         t = (at_ms / 1000.0) if at_ms is not None else time.monotonic()
-        img = None
-        style = str(mm.get("style") or "cover")
-        levels = None
-        wf = str(mm.get("waveform", "auto") or "off")
-        if wf != "off" or style == "visualizer":
-            levels = current_levels()
-            if levels is None and wf != "live":
-                levels = synth_levels(24, t)
-        if style == "visualizer":
-            img = self._visualizer(mm, cw, ch, t, levels, art, key)
-        elif art is not None:
-            if style == "disc":
-                img = self._music_disc_frame(art, cw, ch, key, at_ms)
-            else:
-                img = self._music_tile(art, cw, ch, "cover", key)
-            if img is None and self._music_last_view and self._music_last_view[0] == key:
-                img = self._music_last_view[1]  # cache hiccup: keep showing the last frame
-        if img is None:
-            # Nothing playing (editor preview): a quiet gradient + a note.
-            img = Image.new("RGB", (cw, ch), (0, 0, 0))
-            d = ImageDraw.Draw(img)
-            for yy in range(ch):
-                k = yy / max(1, ch - 1)
-                d.line([(0, yy), (cw, yy)], fill=(int(20 + 30 * k), int(18 + 20 * k), int(40 + 50 * k)))
-            font = get_font("5x7")
-            ns = max(1, min(cw, ch) // 16)
-            draw_pixel_text(img, (cw - 5 * ns) // 2, (ch - font.height * ns) // 2 - ns * 3, "♪", (220, 220, 240), ns, font)
+        levels, made_up = self._music_levels(mm)
+        if levels is None:
+            levels = synth_levels(24, t) if made_up else None
+        elif at_ms is None:
+            levels = self._ease_levels(levels, t)
+        if mm.get("style") == "visualizer":
+            img = self._visualizer(mm, cw, ch, t, levels, track)
         else:
-            img = img.convert("RGB")
-            if art is not None and style != "visualizer":
-                self._music_last_view = (key, img)
-        dim = max(0.0, min(0.8, float(mm.get("dim", 0.0) or 0.0)))
-        if dim > 0:
-            img = ImageEnhance.Brightness(img).enhance(1.0 - dim)
+            clip = self._music_art(mm, cw, ch, track) if track else None
+            img = self._clip_frame(clip[1:], at_ms).convert("RGB") if clip else self._no_track(cw, ch)
+        dim = self._music_dim(mm)
+        # Either way a copy: the art itself stays as it is.
+        img = ImageEnhance.Brightness(img).enhance(1.0 - dim) if dim > 0 else img.copy()
 
+        wave, title = self._music_layout(mm, cw, ch, track)
+        if wave and levels:
+            self._draw_waveform(img, levels, cw, *wave)
+        if title:
+            font, scale, top, lines = title
+            band = Image.new("RGBA", (cw, ch - top), (0, 0, 0, 150))
+            img.paste(band, (0, top), band)
+            for text, y, color in lines:
+                self._draw_marquee(img, text, 2, y, cw - 4, font, scale, color, t)
+        return img
+
+    @staticmethod
+    def _music_layout(mm: dict, cw: int, ch: int, track: tuple | None) -> tuple:
+        """Where things go in the music view. The waveform: (its bottom, how tall it can
+        get, colour); and below it the title: (font, scale, top, [(text, y, colour)]).
+        Either is None if it isn't there."""
+        font, scale, lines = get_font("5x7"), max(1, round(min(cw, ch) / 64)), []
+        if mm.get("title", True):
+            np = track and track[0]
+            lines = [np.title or np.album or "Now playing", np.artist] if np else ["No track", "music mode preview"]
+            lines = [line for line in lines if line]
+        row = (font.height + 1) * scale
+        bottom = ch - (len(lines) * row + 2 * scale + 1 if lines else 0)
+        title = (font, scale, bottom, [
+            (text, bottom + scale + 1 + i * row, color) for i, (text, color) in enumerate(zip(lines, _TITLE_COLORS))
+        ]) if lines else None
+        if str(mm.get("waveform", "auto") or "off") == "off" or bottom <= 0:
+            return None, title
+        height = max(0.05, min(0.9, float(mm.get("wave_height", 0.35) or 0.35)))
+        return (bottom, max(2, int(bottom * height)), hex_rgb(str(mm.get("wave_color") or "#FFFFFF"))), title
+
+    @staticmethod
+    def _music_levels(mm: dict) -> tuple[list | None, bool]:
+        """What can be heard right now, if anybody tells us, and whether to make something
+        up otherwise. Both for the waveform and the visualizer."""
+        wf = str(mm.get("waveform", "auto") or "off")
+        if wf == "off" and mm.get("style") != "visualizer":
+            return None, False
+        return current_levels(), wf != "live"
+
+    def _ease_levels(self, levels: list[float], now: float) -> list[float]:
+        """The levels come in a few times a second; this moves what's shown towards them."""
+        shown, at = self._heard
+        if len(shown) != len(levels):
+            shown = levels
+        k = min(1.0, (now - at) * _EASE)
+        shown = [a + (b - a) * k for a, b in zip(shown, levels)]
+        shown = [b if abs(b - a) < 0.004 else a for a, b in zip(shown, levels)]
+        self._heard = (shown, now)
+        return shown
+
+    @staticmethod
+    def _music_dim(mm: dict) -> float:
+        return max(0.0, min(0.8, float(mm.get("dim", 0.0) or 0.0)))
+
+    @staticmethod
+    def _music_fps(mm: dict) -> float:
+        return max(1.0, float(mm.get("fps", 12) or 12))
+
+    @staticmethod
+    def _no_track(cw: int, ch: int) -> Image.Image:
+        """Nothing playing (editor preview): a quiet gradient + a note."""
+        img = Image.new("RGB", (cw, ch), (0, 0, 0))
+        d = ImageDraw.Draw(img)
+        for yy in range(ch):
+            k = yy / max(1, ch - 1)
+            d.line([(0, yy), (cw, yy)], fill=(int(20 + 30 * k), int(18 + 20 * k), int(40 + 50 * k)))
         font = get_font("5x7")
-        tscale = max(1, round(min(cw, ch) / 64))
-        title_h = 0
-        show_title = bool(mm.get("title", True))
-        if show_title:
-            lines = 2 if (np is None or np.artist) else 1
-            title_h = lines * (font.height + 1) * tscale + 2 * tscale + 1
-
-        # Waveform bars above the title band.
-        if wf != "off" and levels:
-            self._draw_waveform(img, levels, cw, ch - title_h, mm)
-
-        if show_title:
-            band = Image.new("RGBA", (cw, title_h), (0, 0, 0, 150))
-            img.paste(band, (0, ch - title_h), band)
-            if np is None:
-                title, artist = "No track", "music mode preview"
-            else:
-                title, artist = (np.title or np.album or "Now playing"), (np.artist or "")
-            self._draw_marquee(img, title, 2, ch - title_h + tscale + 1, cw - 4, font, tscale, (255, 255, 255), t)
-            if artist and (np is None or np.artist):
-                self._draw_marquee(img, artist, 2, ch - title_h + tscale + 1 + (font.height + 1) * tscale, cw - 4, font, tscale, (200, 204, 214), t)
+        ns = max(1, min(cw, ch) // 16)
+        draw_pixel_text(img, (cw - 5 * ns) // 2, (ch - font.height * ns) // 2 - ns * 3, "♪", (220, 220, 240), ns, font)
         return img
 
     # --- visualizer (music-mode art style) ---
-    def _art_palette(self, art, key) -> tuple[tuple, tuple]:
+    def _art_palette(self, track: tuple | None) -> tuple[tuple, tuple]:
         """Two colours drawn from the album art (its average and its most
         saturated pixel), cached per track. Falls back to the board palette."""
-        if art is None or not key:
+        if not track:
             return ((255, 182, 46), (51, 214, 166))
+        _, art, key = track
         got = self._palette_cache.get(key)
         if got is not None:
             return got
@@ -771,14 +838,14 @@ class SceneRunner:
         self._palette_cache[key] = pal
         return pal
 
-    def _visualizer(self, mm, cw, ch, t, levels, art, key) -> Image.Image:
+    def _visualizer(self, mm, cw, ch, t, levels, track) -> Image.Image:
         """"gradient": a slow diagonal two-colour gradient in the album art's
         colours, breathing with the overall level and rippling per band.
         Rendered at low resolution and upscaled bilinearly (smooth + cheap on
         a Pi). `viz` selects the flavour; only "gradient" exists so far."""
-        c1, c2 = self._art_palette(art, key)
+        c1, c2 = self._art_palette(track)
         lv = levels or []
-        energy = (sum(lv) / len(lv)) if lv else 0.4
+        energy = (math.fsum(lv) / len(lv)) if lv else 0.4
         rw, rh = max(2, min(32, cw)), max(2, min(32, ch))
         # Every pixel is colour(diagonal) x level(column) x wobble(row), so work out
         # those few values here and let Pillow multiply them out over the picture.
@@ -839,7 +906,7 @@ class SceneRunner:
         colour = Image.new("RGB", mask.size, color)
         img.paste(colour, (x, y), mask)
 
-    def _draw_waveform(self, img, levels, cw: int, bottom: int, mm: dict) -> None:
+    def _draw_waveform(self, img, levels, cw: int, bottom: int, tall: int, color) -> None:
         n = max(4, min(len(levels), cw // 2))
         # Resample the bands to n bars.
         bars = []
@@ -848,17 +915,15 @@ class SceneRunner:
             b = (i + 1) * len(levels) / n
             lo, hi = int(a), max(int(a) + 1, int(b))
             seg = levels[lo:hi] or [0.0]
-            bars.append(sum(seg) / len(seg))
-        max_h = max(2, int(bottom * max(0.05, min(0.9, float(mm.get("wave_height", 0.35) or 0.35)))))
-        colour = hex_rgb(str(mm.get("wave_color", "#FFFFFF") or "#FFFFFF"))
+            bars.append(math.fsum(seg) / len(seg))
         layer = Image.new("RGBA", (cw, bottom), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         bw = cw / n
         for i, v in enumerate(bars):
-            h = max(1, int(round(v * max_h)))
+            h = max(1, int(round(v * tall)))
             x0 = int(round(i * bw))
             x1 = max(x0, int(round((i + 1) * bw)) - 2)
-            d.rectangle([x0, bottom - h, x1, bottom - 1], fill=colour + (215,))
+            d.rectangle([x0, bottom - h, x1, bottom - 1], fill=(*color, 215))
         img.paste(layer, (0, 0), layer)
 
     def render_animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
@@ -885,6 +950,18 @@ class SceneRunner:
             world = self._worlds.get((w.config or {}).get("world_id")) if self._worlds and w.type == "world" else None
             if world and not self._world_renderer.ready(world):
                 await asyncio.to_thread(self._world_renderer.wait)
+
+    async def art_ready(self, scene: Scene, music_preview: bool = False) -> None:
+        """Waits for the album art, if the music view would be up with it. Not forever: on a
+        Pi the spinning disc can take a while."""
+        try:
+            info = self._music_blend_step(scene, 0, music_preview)
+        except Exception:
+            return  # settings that make no sense: there won't be a music view
+        if info and info["track"] and info["mm"].get("style") != "visualizer":
+            if not self._music_art(info["mm"], info["cw"], info["ch"], info["track"]):
+                queue = self._music_executor.submit(lambda: None)
+                await asyncio.wait([asyncio.wrap_future(queue)], timeout=2.0)
 
     def _animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
         self._anim_total = 0
@@ -1556,11 +1633,6 @@ class SceneRunner:
         if cached is None:
             self._submit_music_render(key, lambda: self._render_disc(art, w, h))
         return cached
-
-    def _music_disc_frame(self, art: bytes, w: int, h: int, track_key, at_ms=None):
-        """Current frame of the spinning disc (animates by wall-clock)."""
-        clip = self._music_disc(art, w, h, track_key)
-        return self._clip_frame(clip, at_ms) if clip else None
 
     def _disc_paste_mask(self, w: int, h: int) -> Image.Image:
         """Circular alpha mask (with a centre spindle hole) so a disc widget

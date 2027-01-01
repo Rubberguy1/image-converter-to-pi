@@ -106,7 +106,7 @@ class Clock:
 
 class Music:
     def __init__(self):
-        self.track = None
+        self.track = self.heard = None
         art = Image.linear_gradient("L").resize((40, 40))
         buffer = io.BytesIO()
         Image.merge("RGB", (art, ImageChops.invert(art), art.rotate(90))).save(buffer, "PNG")
@@ -150,6 +150,7 @@ class Stage:
         self.settings = SimpleNamespace(content_size=size, weather_lat=52.4, weather_lon=4.9, weather_unit="celsius",
                                         music_spin_frames=12, music_spin_seconds=3.0)
         self.music, self.notifications = Music(), Mock(current=Mock(return_value=None))
+        monkeypatch.setattr(runner_mod, "current_levels", lambda: self.music.heard)
         self.runner = SceneRunner(Mock(), Mock(), self.settings, music=self.music, sprites=self.sprites, worlds=self.worlds)
         self.runner.attach_notifications(self.notifications)
         self.runner._world_renderer.ready = lambda world: self.layers[world.id]
@@ -360,10 +361,24 @@ def random_scene(rng, stage):
                               align=rng.choice(("left", "center", "right")), config=config))
     background = rng.choice((Background(), Background("color", "#203040"), Background("media", media_id="still"),
                              Background("media", media_id="moving", fit="contain")))
-    return Scene(widgets=widgets, background=background, music={
-        "enabled": rng.random() < 0.4, "style": rng.choice(("cover", "disc", "visualizer")), "waveform": rng.choice(("off", "auto")),
-        "transition_ms": 400, "title": rng.random() < 0.5,
-    })
+    return Scene(widgets=widgets, background=background, music=random_music(rng, rng.random() < 0.4))
+
+
+def random_music(rng, enabled=True):
+    return {
+        "enabled": enabled, "style": rng.choice(("cover", "disc", "visualizer")), "waveform": rng.choice(("off", "auto", "auto", "live")),
+        "transition_ms": rng.choice((400, 400, 50, 1500)), "title": rng.random() < 0.7, "dim": rng.choice((0, 0, 0.3, 0.8)),
+        "wave_color": rng.choice(("#FFFFFF", "#20C0FF")), "wave_height": rng.choice((0.35, 0.05, 0.9)),
+    }
+
+
+def random_track(rng):
+    title = " ".join(rng.choices(WORDS, k=rng.choice((1, 1, 2, 6))))
+    return NowPlaying(True, title=rng.choice((title, title, "")), artist=rng.choice(("Someone", "", "Someone with a long name")), album=rng.choice(("", "Album")))
+
+
+def random_levels(rng):
+    return rng.choice((None, [rng.random() for _ in range(rng.choice((1, 3, 16, 16, 16, 24, 64)))], [rng.choice((0.0, 1.0))] * 16))
 
 
 def something_happens(rng, stage):
@@ -375,7 +390,7 @@ def something_happens(rng, stage):
         note = SimpleNamespace(title=rng.choice(("", "Mail")), message=" ".join(rng.choices(WORDS, k=3)), source="test")
         stage.notifications.current.return_value = rng.choice((None, note))
     elif what == 2:
-        stage.music.track = rng.choice((None, NowPlaying(True, title=rng.choice(WORDS), artist="Someone")))
+        stage.music.track, stage.music.heard = rng.choice((None, random_track(rng), random_track(rng))), random_levels(rng)
     elif what == 3:
         runner.push_value("doors", rng.choice((0, 2)))
     elif what == 4:
@@ -424,6 +439,49 @@ def test_it_never_sleeps_through_a_change(stage, seed):
 
 
 @needs_replay
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SCENE_SEEDS", 40)) // 2))
+def test_music_mode_looks_the_same(stage, seed):
+    """More of it than the made-up scenes above have: tracks come and go, and somebody hears
+    them some of the time."""
+    rng = random.Random(9000 + seed + int(os.environ.get("SCENE_FIRST", 0)))
+    it = stage(rng.choice(((64, 64), (64, 32), (128, 64), (192, 128), (32, 16))))
+    it.scene = random_scene(rng, it)
+    it.scene.music = random_music(rng)
+    for tick in range(150):
+        if rng.random() < 0.04:
+            it.music.track = rng.choice((None, random_track(rng), random_track(rng)))
+        if rng.random() < (0.3 if it.music.heard else 0.05):
+            it.music.heard = random_levels(rng)
+        if rng.random() < 0.02:
+            it.scene.music = random_music(rng, rng.random() < 0.9)
+        it.check(f"music{seed}-tick{tick}")
+        it.clock.advance(rng.choice((0.016, 0.016, 0.033, 0.05, 0.12)))
+
+
+@needs_replay
+def test_a_scene_behind_the_music_goes_on(stage, tmp_path):
+    """It's not drawn for every picture of the music view, in both the same way."""
+    it = stage()
+    it.scene = it.add_village(tmp_path)
+    it.scene.music = {"enabled": True, "style": "cover", "waveform": "off", "title": False, "transition_ms": 200}
+    before, _ = it.check("before")
+    it.music.track = NowPlaying(True, title="A song")
+    for tick in range(20):
+        it.check(f"in{tick}")
+        it.clock.advance(0.05)
+    still, answer = it.check("covered")
+    assert 0.05 < answer["next"] <= 0.25  # though the cover itself stays as it is
+    for tick in range(400):
+        assert it.check(f"covered{tick}")[0].tobytes() == still.tobytes()
+        it.clock.advance(0.05)
+    it.music.track = None
+    for tick in range(20):
+        it.check(f"out{tick}")
+        it.clock.advance(0.05)
+    assert it.check("after")[0].tobytes() != before.tobytes()
+
+
+@needs_replay
 def test_the_village_looks_the_same_all_day(stage, tmp_path):
     it = stage()
     it.scene = it.add_village(tmp_path)
@@ -457,3 +515,19 @@ def test_previews_show_what_will_be_on_the_panel(stage, tmp_path):
     browser, _ = it.replay.draw(it.clock.now, it.clock.localtime())
     frames = it.runner.render_animation(it.scene)
     assert browser.tobytes() in [f.image.convert("RGB").tobytes() for f in frames]
+
+
+@needs_replay
+@pytest.mark.parametrize("style", ["cover", "disc", "visualizer"])
+@pytest.mark.parametrize("track", [None, NowPlaying(True, title="A song with a long name", artist="Someone")])
+def test_the_music_view_looks_the_same_in_previews(stage, style, track):
+    it = stage()
+    it.music.track = track
+    it.scene = Scene(widgets=[Widget(id="t", type="text", config={"text": "Hello"})], music={"enabled": False, "style": style})
+    planner = PreviewPlanner(it.runner)
+    planner.preview(it.scene, None, music=True)
+    it.replay.show(planner.preview(it.scene, None, music=True))
+    for ms in (0, 40, 700, 2500):  # there from the start, without fading in
+        browser, _ = it.replay.draw(ms / 1000, it.clock.localtime())
+        ours = it.runner.render(it.scene, at_ms=ms, music_preview=True).convert("RGB")
+        assert browser.tobytes() == ours.tobytes(), ms

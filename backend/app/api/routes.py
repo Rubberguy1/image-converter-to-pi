@@ -792,6 +792,7 @@ class ScenePlanIn(BaseModel):
     scene: dict
     viewer: str = Field("", max_length=64)     # which editor this is
     selected: str | None = None                # the widget that's being edited
+    music: bool = False                        # show the music view, whatever is playing
     size: tuple[int, int] | None = None        # of the picture it shows now
     has: list[str] = Field(default_factory=list, max_length=4096)  # parts it doesn't need again
     seen: str = ""                             # the last answer's `seen`
@@ -814,7 +815,8 @@ async def scene_plan(req: Request, body: ScenePlanIn):
     t0 = time.perf_counter()
     try:
         message = await runner.previews.describe(
-            scene, body.viewer, body.selected, size=body.size, has=body.has, seen=body.seen, compress=packed)
+            scene, body.viewer, body.selected, music=body.music,
+            size=body.size, has=body.has, seen=body.seen, compress=packed)
     except CantPreview:
         raise HTTPException(422, "this scene can't be previewed in the browser")
     perf.preview.add((time.perf_counter() - t0) * 1000.0)

@@ -25,9 +25,9 @@ def by_the_formula(size, t, levels, c1, c2):
 @pytest.mark.parametrize("levels", [None, [], [0.0] * 8, [0.1, 0.9, 0.4, 0.7, 0.2], [1.0] * 16])
 def test_looks_like_the_formula(town, size, levels):
     colours = ((255, 182, 46), (12, 60, 230))
-    town.runner._art_palette = lambda art, key: colours
+    town.runner._art_palette = lambda track: colours
     for t in (0.0, 1.3, 7.77, 1234.5):
-        got = town.runner._visualizer({}, *size, t, levels, None, "k")
+        got = town.runner._visualizer({}, *size, t, levels, None)
         want = by_the_formula(size, t, levels or [], *colours)
         diffs = [abs(a - b) for a, b in zip(got.tobytes(), want.tobytes())]
         assert max(diffs) <= 6 and sum(diffs) / len(diffs) < 2

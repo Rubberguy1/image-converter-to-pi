@@ -205,22 +205,33 @@ test("an older Pi draws the preview itself", async (t) => {
   }
 });
 
-test("the music view comes from the Pi, and playing goes on after it", async (t) => {
+test("plays the music view, there from the start", () => {
+  const player = new ScenePlayer(module);
+  const colors = [[250, 0, 0], [0, 0, 250]];
+  const music = { kind: "music", up: true, seconds: 0, light: 1, levels: null, made_up: true, wave: null, title: null, colors };
+  player.update(plan(dot(1), { layers: [{ kind: "fill", color: [0, 200, 0] }, music] }));
+  player.draw(1, NOON);
+  const before = [...player.pixels];
+  assert.ok(before.every((level, i) => i % 4 !== 1 || level === 0), "the scene shines through");
+  assert.ok(before.some((level, i) => i % 4 === 0 && level > 50));
+  assert.ok(player.play(3));
+  assert.notDeepEqual([...player.pixels], before);
+});
+
+test("asks for the music view, and the Pi draws what can't be played", async (t) => {
   const pi = makePi();
   const { preview, pass } = open(t, pi);
   preview.show(dot(1));
   await pass(0);
   preview.show(dot(1), { music: true });
   await pass(300);
-  assert.deepEqual(preview.get(), { player: null, url: "blob:1 music" });
-  preview.show(dot(1));
-  await pass(300);
+  assert.deepEqual(pi.asked.map((request) => request.music), [false, true]);
   assert.ok(preview.get().player && !preview.get().url);
 
-  pi.plan = fail(422); // music mode, and a track is on
-  preview.show(dot(2));
+  pi.plan = fail(422);
+  preview.show(dot(2), { music: true });
   await pass(300);
-  assert.equal(preview.get().url, "blob:2");
+  assert.deepEqual(preview.get(), { player: null, url: "blob:1 music" });
   pi.plan = null;
   preview.show(dot(3));
   await pass(300);

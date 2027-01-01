@@ -120,6 +120,16 @@ pub fn mix(under: &mut [u8; 4], over: [u8; 4], amount: u8) {
     }
 }
 
+/// Pillow's `Image.blend(under, over, amount)`, for two pictures of the same size.
+pub fn fade(under: &mut Image, over: &Image, amount: f32) {
+    for (under, over) in under.pixels.iter_mut().zip(&over.pixels) {
+        for (under, over) in under.iter_mut().zip(over) {
+            let (a, b) = (f32::from(*under), f32::from(*over));
+            *under = (a + amount * (b - a)) as u8;
+        }
+    }
+}
+
 fn div255(x: u32) -> u8 {
     let x = x + 128;
     (((x >> 8) + x) >> 8) as u8

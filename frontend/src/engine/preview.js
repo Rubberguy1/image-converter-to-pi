@@ -1,6 +1,5 @@
 // The picture of a scene for the editor. The browser plays it (scenePlayer.js). Where that
-// doesn't work, it's drawn by the Pi as before: the music view, an older Pi, a browser
-// without WebAssembly.
+// doesn't work, it's drawn by the Pi as before: an older Pi, a browser without WebAssembly.
 import { ScenePlayer } from "./scenePlayer.js";
 
 const SETTLE = 150; // ms without an edit before the Pi is asked
@@ -42,12 +41,12 @@ export class Preview {
   };
 
   /** `selected`: the character that's being edited, if it lives in a world. `music`: show
-   *  the music view. `live`: what the Pi draws has to be asked for again and again. */
+   *  the music view, whatever is playing. `live`: what the Pi draws has to be asked for again and again. */
   show(scene, { selected = null, music = false, live = false } = {}) {
     const first = !this.#wanted;
     this.#wanted = { scene, selected, music, live };
     if (this.#state.player && this.#player) this.#attempt(() => this.#player.move(scene));
-    this.#after(first ? 0 : this.#canPlay && !music ? SETTLE : SETTLE_DRAWN);
+    this.#after(first ? 0 : this.#canPlay ? SETTLE : SETTLE_DRAWN);
   }
 
   /** The player has crashed. */
@@ -96,7 +95,7 @@ export class Preview {
 
   /** Returns in how many seconds to ask again (0: never), or null if it can't be played. */
   async #play({ scene, selected, music }) {
-    if (music || !this.#canPlay) return null;
+    if (!this.#canPlay) return null;
     const module = await this.#load();
     if (!module) {
       this.#canPlay = false;
@@ -108,6 +107,7 @@ export class Preview {
       message = await this.#api.scenePlan({
         scene,
         selected,
+        music,
         viewer: this.#viewer,
         has: player.has,
         size: player.width ? [player.width, player.height] : null,

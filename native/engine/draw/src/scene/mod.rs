@@ -6,6 +6,7 @@
 mod ambience;
 mod bubble;
 mod image;
+mod music;
 mod parse;
 mod python;
 mod sim;
@@ -23,6 +24,8 @@ use crate::Picture;
 
 /// Time between two pictures while something moves.
 const SMOOTH: f64 = 1.0 / 60.0;
+/// Time between two steps of a scene that's entirely behind the music view.
+const UNSEEN: f64 = 0.25;
 
 type Fonts = HashMap<String, Font>;
 type Sprites = HashMap<String, sprite::Sprite>;
@@ -45,6 +48,9 @@ pub struct Local {
 struct Pace(f64, bool);
 
 impl Pace {
+    /// Nothing changes, so far.
+    const STILL: Self = Self(f64::INFINITY, false);
+
     /// It changes in this many seconds.
     fn within(&mut self, seconds: f64) {
         self.0 = self.0.min(seconds.max(0.001));
@@ -77,15 +83,11 @@ enum Layer {
         x: i32,
         #[serde(default)]
         y: i32,
-        #[serde(default = "opaque")]
-        opacity: f32,
     },
     Sprite(Box<sprite::Spec>),
     World(Box<world::Spec>),
-}
-
-fn opaque() -> f32 {
-    1.0
+    /// What's playing, over all that comes before it.
+    Music(Box<music::Spec>),
 }
 
 /// One picture, or several that play in a loop.
@@ -125,6 +127,9 @@ pub struct Scene {
     states: States,
     worlds: HashMap<String, Option<World>>,
     glows: Glows,
+    music: music::State,
+    /// When what's behind the music view was last drawn, and if anything moves there.
+    behind: (f64, bool),
     base: Image,
 }
 
@@ -158,7 +163,14 @@ impl Scene {
                         used.extend([&*spec.id, &*spec.sprite, &*spec.bubble.font]);
                     }
                 }
+                Layer::Music(music) => {
+                    used.extend(music.picture.as_deref());
+                    used.extend(music.title.as_ref().map(|title| &*title.font));
+                }
             }
+        }
+        if !self.layers.iter().any(|l| matches!(l, Layer::Music(_))) {
+            self.music.leave();
         }
         self.pictures.retain(|key, _| used.contains(&**key));
         self.sprites.retain(|key, _| used.contains(&**key));
@@ -169,7 +181,7 @@ impl Scene {
     }
 
     /// The app is gone: nobody would end what it asked for, so everyone goes back to
-    /// what they do on their own.
+    /// what they do on their own. Nobody knows what's playing either.
     pub fn leave_alone(&mut self) {
         let rest = |intent: &mut sprite::Intent| {
             intent.clip.clone_from(&intent.idle);
@@ -185,6 +197,7 @@ impl Scene {
                         rest(&mut person.sprite.intent);
                     }
                 }
+                Layer::Music(music) => music.up = false,
                 _ => {}
             }
         }
@@ -192,58 +205,74 @@ impl Scene {
 
     /// Draws the moment `now`, in seconds. Returns how long until something changes.
     pub fn draw(&mut self, now: f64, local: &Local, out: &mut Picture) -> Option<f64> {
-        let mut pace = Pace(f64::INFINITY, false);
-        let base = &mut self.base;
-        base.reset(out.width as i32, out.height as i32);
-        for layer in &self.layers {
-            match layer {
-                Layer::Fill { color } => base.fill(0, 0, base.width - 1, base.height - 1, *color),
-                Layer::Picture {
-                    picture,
-                    x,
-                    y,
-                    opacity,
-                } => {
-                    let Some(picture) = self.pictures.get(picture) else {
-                        continue;
-                    };
-                    let Some(picture) = picture.at(now, &mut pace) else {
-                        continue;
-                    };
-                    if *opacity >= 1.0 {
-                        base.paste(picture, (*x, *y), 1, false);
-                    } else {
-                        fade(base, picture, (*x, *y), *opacity);
-                    }
-                }
-                Layer::Sprite(spec) => {
-                    if let Some(sprite) = self.sprites.get(&spec.sprite) {
-                        let state = self.states.entry(spec.id.clone()).or_default();
-                        let bubble = sprite::draw(base, spec, sprite, state, now, None, &mut pace);
-                        if let Some(bubble) = bubble {
-                            bubble.draw(base, &self.fonts, (0, 0));
-                        }
-                    }
-                }
-                Layer::World(spec) => {
-                    if let Some(map) = self.maps.get(&spec.map) {
-                        let mut shared = world::Shared {
-                            sprites: &self.sprites,
-                            fonts: &self.fonts,
-                            states: &mut self.states,
-                            glows: &mut self.glows,
-                        };
-                        let slot = self.worlds.entry(spec.id.clone()).or_default();
-                        let time = (now, local);
-                        world::draw(base, spec, map, slot, &mut shared, time, &mut pace);
-                    }
-                }
+        let mut pace = Pace::STILL;
+        self.base.reset(out.width as i32, out.height as i32);
+        let layers = std::mem::take(&mut self.layers);
+        let music = layers.iter().position(|l| matches!(l, Layer::Music(_)));
+        let (behind, rest) = layers.split_at(music.unwrap_or(0));
+        let hidden = match rest.first() {
+            Some(Layer::Music(spec)) => self.music.step(spec, now, &mut pace),
+            _ => false,
+        };
+        // Nobody sees what's entirely behind the music view, so it only has to keep going.
+        let mut unseen = Pace::STILL;
+        if !hidden || now - self.behind.0 >= UNSEEN {
+            let pace = if hidden { &mut unseen } else { &mut pace };
+            for layer in behind {
+                self.draw_layer(layer, now, local, pace);
             }
+            self.behind = (now, pace.0.is_finite());
         }
-        for (to, from) in out.rgb.as_chunks_mut().0.iter_mut().zip(&base.pixels) {
+        if hidden && self.behind.1 {
+            pace.within(self.behind.0 + UNSEEN - now);
+        }
+        for layer in rest {
+            self.draw_layer(layer, now, local, &mut pace);
+        }
+        self.layers = layers;
+        for (to, from) in out.rgb.as_chunks_mut().0.iter_mut().zip(&self.base.pixels) {
             *to = [from[0], from[1], from[2]];
         }
         pace.next()
+    }
+
+    fn draw_layer(&mut self, layer: &Layer, now: f64, local: &Local, pace: &mut Pace) {
+        let base = &mut self.base;
+        match layer {
+            Layer::Fill { color } => base.fill(0, 0, base.width - 1, base.height - 1, *color),
+            Layer::Picture { picture, x, y } => {
+                let picture = self.pictures.get(picture);
+                if let Some(picture) = picture.and_then(|picture| picture.at(now, pace)) {
+                    base.paste(picture, (*x, *y), 1, false);
+                }
+            }
+            Layer::Sprite(spec) => {
+                if let Some(sprite) = self.sprites.get(&spec.sprite) {
+                    let state = self.states.entry(spec.id.clone()).or_default();
+                    let bubble = sprite::draw(base, spec, sprite, state, now, None, pace);
+                    if let Some(bubble) = bubble {
+                        bubble.draw(base, &self.fonts, (0, 0));
+                    }
+                }
+            }
+            Layer::World(spec) => {
+                if let Some(map) = self.maps.get(&spec.map) {
+                    let mut shared = world::Shared {
+                        sprites: &self.sprites,
+                        fonts: &self.fonts,
+                        states: &mut self.states,
+                        glows: &mut self.glows,
+                    };
+                    let slot = self.worlds.entry(spec.id.clone()).or_default();
+                    world::draw(base, spec, map, slot, &mut shared, (now, local), pace);
+                }
+            }
+            Layer::Music(spec) => {
+                let art = spec.picture.as_ref().and_then(|art| self.pictures.get(art));
+                let art = art.and_then(|art| art.at(now, pace));
+                self.music.draw(base, spec, art, &self.fonts, now, pace);
+            }
+        }
     }
 
     /// What's going on, for the app's status page.
@@ -264,17 +293,6 @@ impl Scene {
             "worlds": worlds.collect::<serde_json::Map<_, _>>(),
         })
     }
-}
-
-/// Pillow's `Image.blend`: a picture that's partly there.
-fn fade(base: &mut Image, picture: &Image, at: (i32, i32), opacity: f32) {
-    base.under(at, (picture.width, picture.height), |under, x, y| {
-        let over = picture.pixels[(y * picture.width + x) as usize];
-        for (under, over) in under.iter_mut().zip(over) {
-            let (a, b) = (f32::from(*under), f32::from(over));
-            *under = (a + opacity * (b - a)) as u8;
-        }
-    });
 }
 
 #[cfg(test)]
@@ -389,6 +407,63 @@ mod tests {
         let intent = &world.people[0].sprite.intent;
         assert_eq!((&*intent.clip, &*intent.text), ("", ""));
         play(&mut scene, 0.0, 1.0);
+    }
+
+    #[test]
+    fn the_music_view_fades_over_a_scene_that_goes_on_behind_it() {
+        let music = |up: bool| {
+            json!({"kind": "music", "up": up, "seconds": 0.5, "picture": "art", "light": 0.5,
+                   "levels": null, "made_up": false, "wave": null, "title": null})
+        };
+        let scene_with = |music: Value, parts: Value, bytes: &[u8]| {
+            let layers = json!([{"kind": "picture", "picture": "blinks"}, music]);
+            let message = json!({"parts": parts, "layers": layers}).to_string();
+            Update::parse(message.as_bytes(), bytes).unwrap()
+        };
+        let picture = |key: &str, ms: Value| json!({"key": key, "kind": "picture", "width": 1, "height": 1, "ms": ms});
+        let parts = json!([
+            picture("art", json!([0])),
+            picture("blinks", json!([10, 10]))
+        ]);
+        let bytes = [200, 200, 200, 255, 0, 0, 0, 255, 9, 9, 9, 255];
+
+        let mut scene = Scene::default();
+        scene.update(scene_with(music(true), parts, &bytes));
+        let mut out = Picture::new(1, 1);
+        let mut play = |scene: &mut Scene, from: f64, seconds: f64| {
+            let steps = (seconds * 60.0) as i32;
+            let draw = |i| {
+                let next = scene.draw(from + f64::from(i) / 60.0, &Local::default(), &mut out);
+                (out.rgb[0], next.unwrap())
+            };
+            (0..steps).map(draw).collect::<Vec<_>>()
+        };
+        let fades = play(&mut scene, 50.0, 0.45);
+        assert!(fades[0].0 < 20 && fades[26].0 > 80);
+        assert!(fades.iter().all(|(_, next)| *next <= SMOOTH));
+        // Once it's there, what blinks behind it keeps nobody awake.
+        play(&mut scene, 50.45, 0.1);
+        let there = play(&mut scene, 50.55, 1.0);
+        assert!(there.iter().all(|(level, _)| *level == 100));
+        assert!(there.iter().any(|(_, next)| *next > 0.2));
+
+        // The app is gone, and with it whoever knows what's playing.
+        scene.leave_alone();
+        assert!(play(&mut scene, 52.0, 0.3).last().unwrap().0 < 60);
+        assert!(play(&mut scene, 52.3, 0.4).last().unwrap().0 <= 9);
+        // When it's back, it fades in again.
+        scene.update(scene_with(
+            json!({"kind": "fill", "color": [7, 7, 7]}),
+            json!([]),
+            &[],
+        ));
+        play(&mut scene, 53.0, 0.1);
+        scene.update(scene_with(
+            music(true),
+            json!([picture("art", json!([0]))]),
+            &bytes[..4],
+        ));
+        assert!(play(&mut scene, 53.1, 0.1)[0].0 < 20);
     }
 
     #[test]

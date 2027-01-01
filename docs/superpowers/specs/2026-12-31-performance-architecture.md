@@ -335,10 +335,22 @@ built; they work with and without the engine on the Pi.
   The first time it's 33 KB for the village, and 125 KB for the drawing code.
 - [x] Dragging shows at once and asks the Pi nothing until you stop.
 - [x] The same pixels as Python and the engine, in the same made-up scenes.
-- [ ] The music view is still drawn by Python, also in previews. It's part of phase 5.
+- [x] The music view too, since the engine plays it (phase 5).
 - [ ] The live mirror: the panel's real pixels over a WebSocket, in place of a GIF.
 
 **Phase 5: remaining widgets**, then delete the Python compositor.
+- [x] Music mode: the cover, the spinning disc, the visualizer, the bars, the title and the
+  crossfade, with every pixel the same as in Python. On a PC, over the village on a rainy
+  night, with live audio:
+
+  | | Pictures per second | Longest gap | Processor, both together |
+  |---|---|---|---|
+  | Cover, drawn by Python for the engine | 12 | 85 ms | 3.2% of a core |
+  | Cover, played by the engine | 60 | 18 ms | 2.6% of a core |
+  | Visualizer, drawn by Python for the engine | 12 | 85 ms | 4.1% of a core |
+  | Visualizer, played by the engine | 60 | 18 ms | 3.0% of a core |
+- [ ] Clock, text, weather, value and now-playing widgets. Python draws those and sends a
+  picture when they change, which is seldom, so there's little to gain.
 
 **Phase 6: the SD card image.** Can start any time after phase 1. The Pi 3 boot test
 comes first.

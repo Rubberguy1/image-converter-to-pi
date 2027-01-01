@@ -124,8 +124,11 @@ class Planner:
         widgets, on_top, npcs, music = self._arrange(scene)
         for widgets, music_up in ((widgets, False), (on_top, True)):
             if music_up and music:
-                layers.append(self._music_view(music))
-                shows.append(None)
+                try:
+                    layers.append(self._music_view(music))
+                    shows.append(None)
+                except Exception:
+                    log.debug("music mode: can't describe it", exc_info=True)
             for widget in widgets:
                 try:
                     layer = self._widget(widget, npcs.get(widget.id, []), music_up, cw, ch)
@@ -154,6 +157,13 @@ class Planner:
 
     def _talks(self, npc, star: str | None) -> bool:
         return self._runner._npc_talks(npc.id, star, time.monotonic())
+
+    def _hears(self, mm: dict) -> tuple[list | None, bool]:
+        """The audio levels, and whether to make some up if there are none."""
+        levels, made_up = self._runner._music_levels(mm)
+        if levels is not None:
+            self._runner._note_anim(1000.0 / self._runner._music_fps(mm), 0)  # they don't wait
+        return levels, made_up
 
     # --- parts ---
     def _part(self, what: tuple, make: Callable[[], tuple[dict, int, Callable[[], bytes]]], name: str = "") -> Part:
@@ -210,10 +220,26 @@ class Planner:
         return {"kind": "fill", "color": [0, 0, 0]}
 
     def _music_view(self, music: dict) -> dict:
-        view = self._runner._music_view(*(music[k] for k in ("mm", "cw", "ch", "np", "art", "key", "at_ms")))
-        self._count += 1  # it moves, so it's always new
-        key = self._pictures(("music", self._count), [view])
-        return {"kind": "picture", "picture": key, "opacity": music["blend"], "live": True}
+        """Music mode. The engine fades it in and out by itself, and moves all that moves."""
+        r, mm, cw, ch, track = self._runner, *(music[k] for k in ("mm", "cw", "ch", "track"))
+        levels, made_up = self._hears(mm)
+        wave, title = r._music_layout(mm, cw, ch, track)
+        layer = {
+            "kind": "music", "live": True, "up": music["up"], "seconds": music["seconds"],
+            "light": 1.0 - r._music_dim(mm), "levels": levels, "made_up": made_up,
+            "wave": wave and dict(zip(("bottom", "tall", "color"), wave)), "title": None,
+        }
+        if title:
+            font, scale, top, lines = title
+            text = "".join(line[0] for line in lines)
+            layer["title"] = {"font": self._font(font, text), "scale": scale, "top": top, "lines": lines}
+        if mm.get("style") == "visualizer":
+            return {**layer, "colors": r._art_palette(track)}
+        art = r._music_art(mm, cw, ch, track) if track else None
+        if art:
+            name, images, durations, _ = art
+            return {**layer, "picture": self._pictures(("art", *name), images, durations)}
+        return {**layer, "picture": self._pictures(("no track", cw, ch), [r._no_track(cw, ch)])}
 
     def _widget(self, widget, npcs: list, music_up: bool, cw: int, ch: int) -> dict | None:
         r, kind = self._runner, widget.type

@@ -122,7 +122,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
         <div className="control">
           <label>Frame rate (fps)</label>
           <NumInput min={2} max={30} value={scene.music?.fps ?? 12} onChange={(n) => sc.updateMusic({ fps: n })} aria-label="music view fps" />
-          <p className="field-hint">How often the waveform, scrolling title and visualizer redraw. Lower it if the panel flickers on a busy Pi; 8–12 looks smooth.</p>
+          <p className="field-hint">How often the waveform, scrolling title and visualizer redraw. Lower it if the panel flickers on a busy Pi; 8–12 looks smooth. With the engine on, all of it moves smoothly by itself, and this is only how often live audio levels reach the panel.</p>
         </div>
         <label className="checkbox" title="Render the music view in the editor even with nothing playing">
           <input type="checkbox" checked={Boolean(sc.musicPreview)} onChange={(e) => sc.setMusicPreview(e.target.checked)} />
