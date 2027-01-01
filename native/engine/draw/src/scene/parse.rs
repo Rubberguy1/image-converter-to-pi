@@ -132,7 +132,10 @@ fn read(what: What, bytes: &mut Bytes) -> Option<Part> {
     Some(match what {
         What::Picture { width, height, ms } => {
             let frames: Option<_> = ms.iter().map(|_| bytes.image(width, height)).collect();
-            Part::Picture(Moving { frames: frames?, ms })
+            Part::Picture(Moving {
+                frames: frames?,
+                ms,
+            })
         }
         What::Sprite {
             width,
@@ -216,7 +219,11 @@ fn read(what: What, bytes: &mut Bytes) -> Option<Part> {
                 let glyph = Glyph {
                     advance,
                     width: width as i32,
-                    lit: bytes.take(width * height)?.iter().map(|&b| b != 0).collect(),
+                    lit: bytes
+                        .take(width * height)?
+                        .iter()
+                        .map(|&b| b != 0)
+                        .collect(),
                 };
                 font.glyphs.insert(c, glyph);
             }

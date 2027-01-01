@@ -182,7 +182,10 @@ impl Show {
             let mut just_shown = false;
             let mut busy = false;
             if mem::take(&mut state.dirty) || due.is_some_and(|at| at <= now) {
-                due = state.stage.draw(now, &clock::local(), &mut picture).map(|wait| now + wait);
+                due = state
+                    .stage
+                    .draw(now, &clock::local(), &mut picture)
+                    .map(|wait| now + wait);
                 let wanted = state.brightness;
                 drop(state);
                 let took = clock::now() - now;

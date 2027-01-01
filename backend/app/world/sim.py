@@ -301,24 +301,28 @@ class Camera:
     x: float = 0.0
     y: float = 0.0
     ready: bool = False
+    rests: bool = False     # it won't move any more unless the focus does
 
 
-def _cam_axis(cur: float, focus: float, view: int, size: int, wrap: bool, k: float, snap: bool) -> float:
+def _cam_axis(cur: float, focus: float, view: int, size: int, wrap: bool, k: float, snap: bool) -> tuple[float, float]:
+    """(where it is now, where it's going)"""
     want = focus - view / 2
     if not wrap:
         want = (size - view) / 2 if size <= view else min(max(want, 0.0), float(size - view))
-        return want if snap else cur + (want - cur) * k
+        return (want, want) if snap else (cur + (want - cur) * k, cur + (want - cur))
     if snap:
-        return want
+        return want, want
     diff = ((want - cur + size / 2) % size) - size / 2  # the short way round the seam
-    return cur + diff * k
+    return cur + diff * k, cur + diff
 
 
 def step_camera(cam: Camera, focus: tuple[float, float], view_w: int, view_h: int, grid: Grid,
                 dt: float, smoothing: float = 0.15) -> tuple[int, int]:
     k = 1.0 - (1.0 - max(0.01, min(1.0, smoothing))) ** (max(0.0, min(MAX_DT, dt)) * 30)
     snap = not cam.ready
-    cam.x = _cam_axis(cam.x, focus[0], view_w, grid.w_px, grid.wrap_x, k, snap)
-    cam.y = _cam_axis(cam.y, focus[1], view_h, grid.h_px, grid.wrap_y, k, snap)
+    cam.x, to_x = _cam_axis(cam.x, focus[0], view_w, grid.w_px, grid.wrap_x, k, snap)
+    cam.y, to_y = _cam_axis(cam.y, focus[1], view_h, grid.h_px, grid.wrap_y, k, snap)
     cam.ready = True
-    return round(cam.x), round(cam.y)
+    at = round(cam.x), round(cam.y)
+    cam.rests = at == (round(to_x), round(to_y))
+    return at

@@ -74,7 +74,7 @@ class StandIn:
     """Answers like the engine and writes down what it's told."""
 
     def __init__(self, path, config, **hello):
-        self.hello = {"type": "hello", "protocol": 1, "version": "test", "panel": "none", "problem": None,
+        self.hello = {"type": "hello", "protocol": engine.PROTOCOL, "version": "test", "panel": "none", "problem": None,
                       "config": config, **hello}
         self.got = queue.Queue()
         self._listener = socket.socket(socket.AF_UNIX)

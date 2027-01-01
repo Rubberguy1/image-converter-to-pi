@@ -27,12 +27,13 @@ use signal_hook::{
     iterator::Signals,
 };
 
-use crate::{config::Config, panel::Kind, show::Show};
+use crate::{config::Config, panel::Kind, protocol::Message, show::Show};
 
 const HELP: &str = "\
 Keeps the Pixel Pusher panel lit.
 
-  --config FILE    the panel's settings, written by the app (backend/data/engine.json)
+  --config FILE    the panel's settings, written by the app (backend/data/engine.json).
+                   engine-scene.bin next to it is the scene to start with, if it's there
   --socket PATH    where the app connects (/run/pixel-pusher/engine.sock)
   --panel KIND     hardware, or none to try things without one
   --version";
@@ -133,6 +134,7 @@ fn run(options: &Options) -> Result<(), String> {
     });
 
     let show = Arc::new(Show::new(Stage::new(config.layout())));
+    show_last_scene(&options.config.with_file_name("engine-scene.bin"), &show);
     let stop = show.clone();
     thread::spawn(move || {
         if signals.forever().next().is_some() {
@@ -181,6 +183,26 @@ fn load(path: &Path) -> (Config, Value, Option<String>) {
             raw,
             Some(format!("{}: {e}", path.display())),
         ),
+    }
+}
+
+/// What was on before the power went, so there's something to see long before the app is
+/// up. The app keeps the file: it's the message it would send.
+fn show_last_scene(path: &Path, show: &Show) {
+    let message = match fs::File::open(path) {
+        Ok(file) => protocol::read(&mut io::BufReader::new(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => Err(e),
+    };
+    match message {
+        Ok(Some(Message::Scene(Ok(scene)))) => {
+            eprintln!("starting with the last scene");
+            show.update_scene(0, *scene);
+            show.gone(0); // nobody is there to make them talk
+        }
+        Ok(Some(Message::Scene(Err(e)))) => eprintln!("{}: {e}", path.display()),
+        Ok(_) => eprintln!("{}: not a scene", path.display()),
+        Err(e) => eprintln!("{}: {e}", path.display()),
     }
 }
 

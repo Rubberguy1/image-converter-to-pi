@@ -1,8 +1,8 @@
 """The engine plays scenes by itself, and the editor's previews are drawn by the app. These
 tests hold the two against each other, pixel by pixel, while everything happens that can
-happen in a scene. They need native/engine's replay program:
+happen in a scene. They need native/engine's replay program (or PIXEL_REPLAY=/path/to/it):
 
-    cd native/engine && cargo build --release --example replay
+    cd native/engine && cargo build --release -p pixel-draw --example replay
 """
 import io
 import json
@@ -31,7 +31,8 @@ from app.sprites import SpriteStore
 from app.world import WorldStore, create_village
 
 ENGINE = Path(__file__).resolve().parents[2] / "native" / "engine"
-REPLAY = next((p for p in (ENGINE / f"target/{kind}/examples/replay" for kind in ("release", "debug")) if p.exists()), None)
+PLACES = [os.environ.get("PIXEL_REPLAY"), ENGINE / "target/release/examples/replay", ENGINE / "target/debug/examples/replay"]
+REPLAY = next((Path(p) for p in PLACES if p and Path(p).exists()), None)
 needs_replay = pytest.mark.skipif(REPLAY is None, reason="native/engine's replay program isn't built")
 SEED = 7
 WORDS = "hi there you have a new message from supercalifragilisticexpialidocious ♪ ok 12:30 é\nnext line".split(" ")
@@ -391,6 +392,31 @@ def test_looks_the_same_whatever_happens(stage, seed):
             something_happens(rng, it)
         it.check(f"seed{seed}-tick{tick}")
         it.clock.advance(rng.choice((0.016, 0.033, 0.033, 0.05, 0.12, 0.4)))
+
+
+@needs_replay
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SCENE_SEEDS", 40))))
+def test_it_never_sleeps_through_a_change(stage, seed):
+    """After each picture the engine says how long it stays the same. In the meantime it
+    mustn't have changed, or the panel would be late."""
+    rng = random.Random(500 + seed + int(os.environ.get("SCENE_FIRST", 0)))
+    it = stage()
+    it.scene = random_scene(rng, it)
+    for widget in it.scene.widgets:
+        if widget.type == "world" and widget.config["clock"] in ("real", "fast"):
+            widget.config["clock"] = "18:30"  # daylight may come in small steps
+        if widget.type == "world" and widget.config["weather"] in ("real", "snow"):
+            widget.config["weather"] = "rain"  # snow falls slowly enough for 30 a second
+    for tick in range(150):
+        if rng.random() < 0.08:
+            something_happens(rng, it)
+        before, after, answer = it.both()
+        wait = answer["next"]
+        for part in (0.3, 0.6, 0.95) if wait is None or wait > 0.017 else ():
+            now = it.clock.now + (1.0 if wait is None else wait) * part
+            between, _ = it.replay.draw(now, it.clock.localtime())
+            assert between.tobytes() == after.tobytes(), f"seed{seed}-tick{tick}: {part} of {wait} s, {answer['scene']}"
+        it.clock.advance(1.0 if wait is None else wait)
 
 
 @needs_replay

@@ -50,8 +50,7 @@ impl Random {
         let key = &digits[..if digits[1] == 0 { 1 } else { 2 }];
         let (mut i, mut j) = (1, 0);
         let mut step = |state: &mut [u32; Self::N], factor: u32, add: u32| {
-            state[i] =
-                (state[i] ^ twist(state[i - 1]).wrapping_mul(factor)).wrapping_add(add);
+            state[i] = (state[i] ^ twist(state[i - 1]).wrapping_mul(factor)).wrapping_add(add);
             i += 1;
             if i == Self::N {
                 state[0] = state[Self::N - 1];
@@ -77,8 +76,8 @@ impl Random {
     fn bits(&mut self) -> u32 {
         if self.next == Self::N {
             for i in 0..Self::N {
-                let y = (self.state[i] & 0x8000_0000)
-                    | (self.state[(i + 1) % Self::N] & 0x7fff_ffff);
+                let y =
+                    (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % Self::N] & 0x7fff_ffff);
                 let odd = if y & 1 == 1 { 0x9908_b0df } else { 0 };
                 self.state[i] = self.state[(i + Self::M) % Self::N] ^ (y >> 1) ^ odd;
             }
@@ -135,7 +134,13 @@ mod tests {
             (1234, 0.9664535356921388, 10.814651983507053, 0, 0),
             (88123, 0.9789009548723712, 15.038854990682108, 5, 1),
             (4294967301, 0.15727238718789782, 7.649732632923998, 4, 0),
-            (9007199254740991, 0.09425040007102303, 6.45749115237348, 1, 1),
+            (
+                9007199254740991,
+                0.09425040007102303,
+                6.45749115237348,
+                1,
+                1,
+            ),
         ] {
             let mut r = Random::new(seed);
             assert_eq!(r.random(), a);
@@ -146,7 +151,10 @@ mod tests {
 
     #[test]
     fn rounds_and_wraps_like_python() {
-        assert_eq!([0.5, 1.5, 2.5, -0.5, -1.5, 2.4].map(round), [0, 2, 2, 0, -2, 2]);
+        assert_eq!(
+            [0.5, 1.5, 2.5, -0.5, -1.5, 2.4].map(round),
+            [0, 2, 2, 0, -2, 2]
+        );
         assert_eq!(sum(&[130.0, 400.0 / 3.0, 400.0 / 3.0, 400.0 / 3.0]), 530.0);
         assert_eq!(wrap(-3.0, 10.0), 7.0);
         assert_eq!(wrap(23.5, 10.0), 3.5);

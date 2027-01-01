@@ -181,14 +181,20 @@ mod tests {
     fn animations_start_when_they_are_set_and_overlays_do_not_restart_them() {
         let (mut stage, mut out) = stage(0);
         stage.set_content(Content::Clip(clip(&[100, 100], &[1, 2, 3, 4])), MS * 1050);
-        assert_eq!(stage.draw(MS * 1050, &Local::default(), &mut out), Some(MS * 100));
+        assert_eq!(
+            stage.draw(MS * 1050, &Local::default(), &mut out),
+            Some(MS * 100)
+        );
         assert_eq!(out.rgb, [1, 1, 1, 2, 2, 2]);
         stage.set_overlay(Some(Overlay {
             width: 1,
             height: 1,
             rgba: vec![9, 9, 9, 255],
         }));
-        assert_eq!(stage.draw(MS * 1160, &Local::default(), &mut out), Some(MS * 90));
+        assert_eq!(
+            stage.draw(MS * 1160, &Local::default(), &mut out),
+            Some(MS * 90)
+        );
         assert_eq!(out.rgb, [9, 9, 9, 4, 4, 4]);
         stage.set_overlay(None);
         stage.draw(MS * 1170, &Local::default(), &mut out);
@@ -280,7 +286,10 @@ mod tests {
             let mut stage = Stage::new(layout);
             let mut out = stage.output();
             for ms in (0..3000).step_by(50) {
-                assert_eq!(stage.draw(MS * ms, &Local::default(), &mut out), Some(DOTS_TICK));
+                assert_eq!(
+                    stage.draw(MS * ms, &Local::default(), &mut out),
+                    Some(DOTS_TICK)
+                );
                 let brightest = out.rgb.iter().max().unwrap();
                 assert!(
                     (25..=128).contains(brightest),

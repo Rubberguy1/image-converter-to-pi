@@ -63,8 +63,9 @@ class ScenePlan:
         return 1
 
     def __eq__(self, other) -> bool:
-        # Layers name their parts, and a name stands for the exact content.
-        return isinstance(other, ScenePlan) and self.text == other.text
+        # Layers name their parts, and a name stands for the exact content. A map can be
+        # named before it's there (see Planner._map).
+        return isinstance(other, ScenePlan) and self.text == other.text and self.parts.keys() == other.parts.keys()
 
     __hash__ = None
 
@@ -76,12 +77,24 @@ class ScenePlan:
         size = sum(p.size for p in new)
         return f'{{"type": "scene", "bytes": {size}, "parts": {parts}, "layers": {self.text}}}\n'.encode(), new
 
+    @property
+    def complete(self) -> bool:
+        return all(layer["map"] in self.parts for layer in self.layers if layer["kind"] == "world")
+
     def at_rest(self) -> "ScenePlan":
-        """The scene without what the app has to keep up to date, like the time. For when
-        the app isn't there."""
-        layers = [layer for layer in self.layers if not layer.get("live")]
+        """The scene as it is without the app: nobody says anything, and what the app has
+        to keep up to date, like the time, isn't there."""
+        layers = [self._at_rest(layer) for layer in self.layers if not layer.get("live")]
         text = json.dumps(layers)
         return ScenePlan(layers, {k: p for k, p in self.parts.items() if json.dumps(k) in text})
+
+    def _at_rest(self, layer: dict) -> dict:
+        if layer["kind"] == "sprite":
+            idle = layer["intent"]["idle"]
+            return {**layer, "intent": {"clip": idle, "after": idle, "idle": idle}}
+        if layer["kind"] == "world":
+            return {**layer, "people": [{**self._at_rest(p), "talks": p["id"] == layer["star"]} for p in layer["people"]]}
+        return layer
 
 
 class TooBig(Exception):
@@ -348,8 +361,7 @@ class Planner:
     def _world(self, widget, npcs: list, cw: int, ch: int) -> dict | None:
         r, cfg = self._runner, widget.config or {}
         world = r._worlds.get(cfg.get("world_id")) if r._worlds else None
-        layers = r._world_renderer.ready(world) if world else None  # big maps render on a worker
-        if layers is None:
+        if world is None:
             return None
         npcs = [n for n in npcs if not n.hidden]
         star, now = r._world_star(Scene(widgets=npcs), widget), time.monotonic()
@@ -368,7 +380,7 @@ class Planner:
                 },
             })
         return {
-            "kind": "world", "id": widget.id, "map": self._map(world, layers),
+            "kind": "world", "id": widget.id, "map": self._map(world),
             "x": int(widget.x), "y": int(widget.y),
             "w": max(1, int(cfg.get("w") or cw)), "h": max(1, int(cfg.get("h") or ch)),
             "clock": self._clock(cfg), "weather": self._weather(cfg),
@@ -394,7 +406,16 @@ class Planner:
             return amb_mod.weather_kind((self._runner._weather or {}).get("code"))
         return None if kind == "off" else kind if kind in amb_mod.WEATHERS else "clear"
 
-    def _map(self, world, layers) -> str:
+    def _map(self, world) -> str:
+        # Named the same after a restart, so that everyone stays where they are.
+        name = f"map/{world.id}/{world.version}"
+        layers = self._runner._world_renderer.ready(world)  # big maps render on a worker
+        if layers is None:
+            # Meanwhile the one from before an edit will do. After a start there is none,
+            # but then the engine often still has this very map.
+            before = next((what for what in self._parts if what[:2] == ("map", world.id)), None)
+            return self._part(before, None).key if before else name
+
         def make():
             d = world.data
             places = {kind: [(name, float(p[0]), float(p[1])) for name, p in (d.get(kind) or {}).items()]
@@ -414,5 +435,4 @@ class Planner:
             size = len(solid) + sum(im.width * im.height * 4 for im in layers)
             return header, size, lambda: solid + b"".join(im.tobytes() for im in layers)
 
-        # Named the same after a restart, so that everyone stays where they are.
-        return self._part(("map", world.id, world.version), make, f"map/{world.id}/{world.version}").key
+        return self._part(("map", world.id, world.version), make, name).key

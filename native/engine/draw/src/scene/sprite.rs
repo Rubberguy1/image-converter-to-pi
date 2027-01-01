@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::{
-    Fonts, Pace,
+    Fonts, Pace, SMOOTH,
     bubble::{self, Rect},
     image::Image,
     python::{round, sum},
@@ -279,6 +279,12 @@ pub fn draw(
                 clip.clone_from(travel);
             }
             pace.smooth();
+        } else if presence.leaves || spec.over_music {
+            pace.within(if woken || !intent.text.is_empty() {
+                0.1 // to know when it was last needed
+            } else {
+                state.last_event + presence.idle_seconds - now
+            });
         }
     }
 
@@ -309,6 +315,7 @@ pub fn draw(
                 pace.within(end - now);
             } else {
                 state.saying.clear();
+                pace.within(SMOOTH); // who stepped out to say it goes back in now
             }
         }
         if !text.is_empty() {
@@ -316,10 +323,7 @@ pub fn draw(
             if typed < bubble::characters(&text) {
                 let next = state.saying_since + (typed + 1) as f64 / style.cps;
                 pace.within(next - now);
-            } else if matches!(
-                intent.event,
-                None | Some(Event::Say | Event::Notification)
-            ) {
+            } else if matches!(intent.event, None | Some(Event::Say | Event::Notification)) {
                 clip.clone_from(&intent.after);
             }
         }

@@ -102,10 +102,7 @@ impl Grid {
 
     /// The closest free tile that isn't in `avoid`.
     fn nearest_free(&self, (x, y): Tile, avoid: &HashSet<Tile>) -> Option<Tile> {
-        let start = (
-            x.max(0).min(self.columns - 1),
-            y.max(0).min(self.rows - 1),
-        );
+        let start = (x.max(0).min(self.columns - 1), y.max(0).min(self.rows - 1));
         let mut seen = HashSet::from([start]);
         let mut queue = VecDeque::from([start]);
         while let Some(tile) = queue.pop_front() {
@@ -136,7 +133,11 @@ impl Grid {
 
     fn wrapped(&self, x: f64, y: f64) -> (f64, f64) {
         (
-            if self.wrap_x { wrap(x, self.width()) } else { x },
+            if self.wrap_x {
+                wrap(x, self.width())
+            } else {
+                x
+            },
             if self.wrap_y {
                 wrap(y, self.height())
             } else {
@@ -254,7 +255,11 @@ impl Brain {
     /// The latest stop that has begun; before the first one, yesterday's last.
     fn stop(&self, hour: f64) -> Option<&Stop> {
         let minute = hour.rem_euclid(24.0) * 60.0;
-        let begun = self.routine.iter().rev().find(|s| f64::from(s.at) <= minute);
+        let begun = self
+            .routine
+            .iter()
+            .rev()
+            .find(|s| f64::from(s.at) <= minute);
         begun.or(self.routine.last())
     }
 }
@@ -364,10 +369,11 @@ impl Person {
         }
     }
 
-    fn rest(&mut self, now: f64, random: &mut Random, (least, most): (f64, f64)) {
+    fn rest(&mut self, tick: &mut Tick, (least, most): (f64, f64)) {
         self.target = None;
         self.moving = false;
-        self.pause_until = now + random.uniform(least, most);
+        self.pause_until = tick.now + tick.random.uniform(least, most);
+        tick.rests_until = Some(self.pause_until);
     }
 
     fn pick_target(&mut self, grid: &Grid, random: &mut Random, radius: f64) {
@@ -404,7 +410,11 @@ impl Person {
     fn remaining(&self, grid: &Grid, target: (f64, f64)) -> f64 {
         let (dx, dy) = self.facing.step();
         let (left, size, wraps) = if dx != 0 {
-            ((target.0 - self.x) * f64::from(dx), grid.width(), grid.wrap_x)
+            (
+                (target.0 - self.x) * f64::from(dx),
+                grid.width(),
+                grid.wrap_x,
+            )
         } else {
             (
                 (target.1 - self.y) * f64::from(dy),
@@ -449,12 +459,13 @@ impl Person {
         }
         if self.target.is_none() {
             if tick.now < self.pause_until {
+                tick.rests_until = Some(self.pause_until);
                 return;
             }
             self.pick_target(grid, tick.random, brain.radius);
         }
         let Some(target) = self.target else {
-            self.rest(tick.now, tick.random, brain.pause);
+            self.rest(tick, brain.pause);
             return;
         };
         let (dx, dy) = self.facing.step();
@@ -462,18 +473,15 @@ impl Person {
         while left > 0.0 {
             let step = left.min(1.0);
             left -= step;
-            let (x, y) = (
-                self.x + f64::from(dx) * step,
-                self.y + f64::from(dy) * step,
-            );
+            let (x, y) = (self.x + f64::from(dx) * step, self.y + f64::from(dy) * step);
             if blocked(grid, x, y) {
-                self.rest(tick.now, tick.random, brain.pause);
+                self.rest(tick, brain.pause);
                 return;
             }
             (self.x, self.y) = grid.wrapped(x, y);
         }
         if self.remaining(grid, target) <= 1e-6 {
-            self.rest(tick.now, tick.random, brain.pause);
+            self.rest(tick, brain.pause);
         }
     }
 
@@ -549,6 +557,8 @@ pub struct Tick<'a> {
     pub random: &'a mut Random,
     /// Something is happening to this one: it stands still.
     pub paused: bool,
+    /// Set when it takes a rest.
+    pub rests_until: Option<f64>,
 }
 
 impl Tick<'_> {
@@ -611,9 +621,7 @@ pub fn live(
     }
     let there = match me.goal {
         None => true,
-        Some(goal) if grid.side => {
-            me.walk_toward(grid, grid.feet(goal).0, brain.pace(), tick.dt)
-        }
+        Some(goal) if grid.side => me.walk_toward(grid, grid.feet(goal).0, brain.pace(), tick.dt),
         Some(_) => me.walk_path(grid, brain.pace(), tick.dt),
     };
     if there {
@@ -636,7 +644,10 @@ fn claim<'a>(
     let taken = if stop.doing == Doing::Inside {
         HashSet::new()
     } else {
-        others.filter(|o| !o.inside).filter_map(|o| o.goal).collect()
+        others
+            .filter(|o| !o.inside)
+            .filter_map(|o| o.goal)
+            .collect()
     };
     grid.nearest_free(tile, &taken)
         .or_else(|| grid.nearest_free(tile, &HashSet::new()))
@@ -658,7 +669,11 @@ fn short_way(a: f64, b: f64, size: f64, wraps: bool) -> f64 {
 
 /// Where the camera is, as the top left corner of what it sees.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Camera(Option<(f64, f64)>);
+pub struct Camera {
+    at: Option<(f64, f64)>,
+    /// It won't move any more unless the focus does.
+    pub rests: bool,
+}
 
 impl Camera {
     /// Moves towards having `focus` in the middle. It starts there.
@@ -681,15 +696,18 @@ impl Camera {
                     want.max(0.0).min(size - view)
                 };
             }
-            match now {
-                None => want,
-                Some(now) => now + short_way(now, want, size, wraps) * k,
-            }
+            let Some(now) = now else {
+                return (want, want);
+            };
+            let way = short_way(now, want, size, wraps);
+            (now + way * k, now + way)
         };
-        let (x, y) = (self.0.map(|c| c.0), self.0.map(|c| c.1));
-        let x = along(x, focus.0, view.0, grid.width(), grid.wrap_x);
-        let y = along(y, focus.1, view.1, grid.height(), grid.wrap_y);
-        self.0 = Some((x, y));
-        (round(x), round(y))
+        let (x, y) = (self.at.map(|c| c.0), self.at.map(|c| c.1));
+        let (x, to_x) = along(x, focus.0, view.0, grid.width(), grid.wrap_x);
+        let (y, to_y) = along(y, focus.1, view.1, grid.height(), grid.wrap_y);
+        self.at = Some((x, y));
+        let camera = (round(x), round(y));
+        self.rests = camera == (round(to_x), round(to_y));
+        camera
     }
 }

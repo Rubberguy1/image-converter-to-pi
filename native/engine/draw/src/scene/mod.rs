@@ -40,9 +40,9 @@ pub struct Local {
     pub utc_offset: i32,
 }
 
-/// Until when the picture stays as it is.
+/// Until when the picture stays as it is, and whether something moves.
 #[derive(Clone, Copy, Debug)]
-struct Pace(f64);
+struct Pace(f64, bool);
 
 impl Pace {
     /// It changes in this many seconds.
@@ -52,6 +52,14 @@ impl Pace {
 
     fn smooth(&mut self) {
         self.within(SMOOTH);
+        self.1 = true;
+    }
+
+    /// Whatever is due in the middle of a movement waits for the next step of it: an even
+    /// rhythm looks better than one that's on time to the millisecond.
+    fn next(self) -> Option<f64> {
+        let steady = if self.1 { SMOOTH } else { 0.0 };
+        self.0.is_finite().then(|| self.0.max(steady))
     }
 }
 
@@ -59,7 +67,9 @@ impl Pace {
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Layer {
     /// One colour everywhere.
-    Fill { color: Rgb },
+    Fill {
+        color: Rgb,
+    },
     /// Something the app drew, maybe moving.
     Picture {
         picture: String,
@@ -182,7 +192,7 @@ impl Scene {
 
     /// Draws the moment `now`, in seconds. Returns how long until something changes.
     pub fn draw(&mut self, now: f64, local: &Local, out: &mut Picture) -> Option<f64> {
-        let mut pace = Pace(f64::INFINITY);
+        let mut pace = Pace(f64::INFINITY, false);
         let base = &mut self.base;
         base.reset(out.width as i32, out.height as i32);
         for layer in &self.layers {
@@ -233,7 +243,7 @@ impl Scene {
         for (to, from) in out.rgb.as_chunks_mut().0.iter_mut().zip(&base.pixels) {
             *to = [from[0], from[1], from[2]];
         }
-        pace.0.is_finite().then_some(pace.0)
+        pace.next()
     }
 
     /// What's going on, for the app's status page.
@@ -265,4 +275,150 @@ fn fade(base: &mut Image, picture: &Image, at: (i32, i32), opacity: f32) {
             *under = (a + opacity * (b - a)) as u8;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{world::LONG_AWAY, *};
+
+    /// A field of 40 by 3 tiles of a pixel, and someone who walks around in it.
+    fn field() -> (Value, Vec<u8>) {
+        let places = json!([["edge", 0.0, 2.0]]);
+        let part = json!({
+            "key": "field", "kind": "map", "side": false, "wrap_x": false, "wrap_y": false,
+            "columns": 40, "rows": 3, "tile_width": 1, "tile_height": 1,
+            "spots": [], "spawns": places, "shots": [], "lights": [],
+        });
+        (part, vec![0; 40 * 3 * (1 + 4 + 4)])
+    }
+
+    fn walker(text: &str) -> Value {
+        json!({
+            "id": "walker", "sprite": "someone", "x": 0, "y": 0, "scale": 1, "presence": null,
+            "bubble": {"font": "", "scale": 1, "side": "auto", "dark": false, "box": null, "radius": 0,
+                       "tail": "none", "tail_at": null, "cps": 18.0, "hold": 1.0},
+            "intent": {"clip": if text.is_empty() { "" } else { "talk" }, "text": text, "event": null,
+                       "after": "", "idle": ""},
+            "spawn": "edge", "talks": true,
+            "brain": {"wanders": true, "radius": 30, "speed": 10.0, "pause": [0.0, 0.0], "routine": []},
+        })
+    }
+
+    fn update(text: &str, map: &str, parts: (Value, Vec<u8>)) -> Result<Update, String> {
+        let message = json!({
+            "parts": if parts.0.is_null() { json!([]) } else { json!([parts.0]) },
+            "layers": [
+                {"kind": "fill", "color": [9, 9, 9]},
+                {"kind": "world", "id": "W", "map": map, "x": 0, "y": 0, "w": 8, "h": 3, "clock": "off",
+                 "weather": null, "place": [0.0, 0.0], "tours": false, "smoothing": 1.0,
+                 "star": "walker", "people": [walker(text)], "seed": 1},
+            ],
+        });
+        Update::parse(message.to_string().as_bytes(), &parts.1)
+    }
+
+    fn nothing() -> (Value, Vec<u8>) {
+        (Value::Null, vec![])
+    }
+
+    /// Plays from one moment to another and says where the walker is at the end.
+    fn play(scene: &mut Scene, from: f64, to: f64) -> i64 {
+        let mut out = Picture::new(8, 3);
+        let mut now = from;
+        while now < to {
+            scene.draw(now, &Local::default(), &mut out);
+            now += 0.05;
+        }
+        scene.status()["worlds"]["W"]["npcs"]["walker"]["x"]
+            .as_i64()
+            .unwrap()
+    }
+
+    fn walking() -> (Scene, i64) {
+        let mut scene = Scene::default();
+        scene.update(update("", "field", field()).unwrap());
+        let mut at = (0..).map(|i| f64::from(i) * 0.5);
+        let x = at.find_map(|t| Some(play(&mut scene, t, t + 0.5)).filter(|x| *x > 8));
+        (scene, x.unwrap())
+    }
+
+    #[test]
+    fn a_change_to_the_scene_moves_nobody() {
+        let (mut scene, x) = walking();
+        let now = scene.worlds["W"].as_ref().unwrap().last;
+        scene.update(update("Hello", "field", nothing()).unwrap());
+        assert!((play(&mut scene, now, now + 0.06) - x).abs() <= 1);
+        assert!(scene.maps.contains_key("field"));
+    }
+
+    #[test]
+    fn a_map_that_is_not_there_yet_moves_nobody_either() {
+        let (mut scene, x) = walking();
+        let now = scene.worlds["W"].as_ref().unwrap().last;
+        // The app is back. It names the map, and sends it when it has drawn it again.
+        scene.update(update("", "field", nothing()).unwrap());
+        scene.update(update("", "field", field()).unwrap());
+        assert!((play(&mut scene, now, now + 0.06) - x).abs() <= 1);
+
+        scene.update(update("", "unknown", nothing()).unwrap());
+        let mut out = Picture::new(8, 3);
+        assert_eq!(scene.draw(now, &Local::default(), &mut out), None);
+        assert!(out.rgb.iter().all(|&level| level == 9));
+        assert!(scene.maps.is_empty()); // nothing that's no longer used stays in memory
+    }
+
+    #[test]
+    fn a_short_break_moves_nobody_and_a_long_one_starts_over() {
+        let (mut scene, x) = walking();
+        let now = scene.worlds["W"].as_ref().unwrap().last;
+        let (soon, late) = (now + LONG_AWAY - 1.0, now + 2.0 * LONG_AWAY);
+        assert!((play(&mut scene, soon, soon + 0.06) - x).abs() <= 3);
+        assert!(play(&mut scene, late, late + 0.06) <= 1);
+    }
+
+    #[test]
+    fn nobody_keeps_talking_when_the_app_is_gone() {
+        let mut scene = Scene::default();
+        scene.update(update("Hello", "field", field()).unwrap());
+        scene.leave_alone();
+        let Layer::World(world) = &scene.layers[1] else {
+            panic!("no world")
+        };
+        let intent = &world.people[0].sprite.intent;
+        assert_eq!((&*intent.clip, &*intent.text), ("", ""));
+        play(&mut scene, 0.0, 1.0);
+    }
+
+    #[test]
+    fn refuses_scenes_that_make_no_sense() {
+        let (part, bytes) = field();
+        let with = |key: &str, value: Value| {
+            let mut part = part.clone();
+            part[key] = value;
+            (part, bytes.clone())
+        };
+        let huge = usize::MAX / 2;
+        for parts in [
+            (part.clone(), bytes[1..].to_vec()),
+            (part.clone(), [&bytes[..], &[0]].concat()),
+            with("columns", json!(0)),
+            with("columns", json!(huge)),
+            with("tile_width", json!(huge)),
+            with("columns", json!(-1)),
+            with("kind", json!("song")),
+            with("rows", json!(null)),
+        ] {
+            assert!(update("", "field", parts).is_err());
+        }
+        for message in [
+            "",
+            "{}",
+            r#"{"layers": [{"kind": "surprise"}]}"#,
+            r#"{"layers": 3}"#,
+        ] {
+            assert!(Update::parse(message.as_bytes(), &[]).is_err(), "{message}");
+        }
+    }
 }

@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use super::{
-    Fonts, Local, Pace, Sprites, States,
+    Fonts, Local, Pace, SMOOTH, Sprites, States,
     ambience::{self, Ambience, Clock, Glows, Light, Sky, Weather},
     image::Image,
     python::{Random, round, wrap},
@@ -16,7 +16,7 @@ const TOUR_SECONDS: f64 = 20.0;
 /// The light and the routines have to keep up with the clock.
 const KEEP_UP: f64 = 0.5;
 /// After something else was on for longer than this, people are where they'd be by now.
-const LONG_AWAY: f64 = 60.0;
+pub const LONG_AWAY: f64 = 60.0;
 
 /// A map, drawn and ready.
 #[derive(Clone, Debug, Default)]
@@ -72,8 +72,9 @@ pub struct World {
     about: (String, Vec<(String, String)>),
     people: Vec<Person>,
     camera: Camera,
-    seen_from: Option<(i32, i32)>,
-    last: f64,
+    /// Nobody was on the move in the last picture.
+    still: bool,
+    pub last: f64,
     random: Random,
     sky: Sky,
     hour: f64,
@@ -99,7 +100,7 @@ impl World {
             about: Self::about(spec),
             people,
             camera: Camera::default(),
-            seen_from: None,
+            still: false,
             last: now,
             random: Random::new(spec.seed.unwrap_or_else(|| now.to_bits())),
             sky: Sky::default(),
@@ -184,22 +185,29 @@ pub fn draw(
         *slot = Some(World::open(spec, map, hour, now));
     }
     let Some(world) = slot else { return };
-    let dt = Tick::limit(now - world.last);
+    let mut dt = Tick::limit(now - world.last);
+    if world.still {
+        // The last picture may be a while ago. Whoever starts to move now does so with a
+        // step, not with a jump.
+        dt = dt.min(SMOOTH);
+    }
     (world.last, world.hour, world.ambience) = (now, hour, amb);
 
     // Live.
-    let star = spec.people.iter().position(|p| Some(&p.sprite.id) == spec.star.as_ref());
+    let star = spec
+        .people
+        .iter()
+        .position(|p| Some(&p.sprite.id) == spec.star.as_ref());
     let mut moving = false;
     let mut speaking = vec![false; spec.people.len()];
     let mut stops = vec![String::new(); spec.people.len()];
     for (i, person) in spec.people.iter().enumerate() {
         let event = person.sprite.intent.event;
         let states = &*shared.states;
-        let saying = states.get(&person.sprite.id).is_some_and(|s| !s.saying.is_empty());
-        let addressed = matches!(
-            event,
-            Some(Event::Say | Event::Notification | Event::Track)
-        );
+        let saying = states
+            .get(&person.sprite.id)
+            .is_some_and(|s| !s.saying.is_empty());
+        let addressed = matches!(event, Some(Event::Say | Event::Notification | Event::Track));
         speaking[i] = person.talks && (addressed || saying);
         let mut tick = Tick {
             now,
@@ -207,6 +215,7 @@ pub fn draw(
             hour,
             random: &mut world.random,
             paused: addressed || event == Some(Event::Music),
+            rests_until: None,
         };
         stops[i] = sim::live(
             &mut world.people,
@@ -216,6 +225,9 @@ pub fn draw(
             &person.brain,
             &mut tick,
         );
+        if let Some(until) = tick.rests_until {
+            pace.within((until - now).max(SMOOTH));
+        }
         moving |= world.people[i].moving || world.people[i].falling != 0.0;
     }
     let people = &world.people;
@@ -242,6 +254,7 @@ pub fn draw(
         let outside = people.iter().filter(|p| !p.inside);
         stops.extend(outside.map(|p| (p.x, p.y - 6.0)));
         smoothing = smoothing.min(0.05);
+        pace.within(TOUR_SECONDS - wrap(now, TOUR_SECONDS));
         *Random::new((now / TOUR_SECONDS) as u64).choice(&stops)
     } else if let Some(star) = star {
         let half = if star_is_out {
@@ -256,10 +269,11 @@ pub fn draw(
         (f64::from(vw) / 2.0, f64::from(vh) / 2.0)
     };
     let camera = world.camera.follow(focus, (vw, vh), grid, dt, smoothing);
-    if moving || world.seen_from != Some(camera) {
+    // Without time passing, as in the first picture, there's no telling.
+    world.still = !moving && world.camera.rests && dt > 0.0;
+    if !world.still {
         pace.smooth();
     }
-    world.seen_from = Some(camera);
     pace.within(KEEP_UP);
     if matches!(spec.clock, Clock::Fast(_)) {
         pace.within(0.1);

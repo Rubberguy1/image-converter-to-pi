@@ -239,10 +239,7 @@ pub fn visible_lights(
         if grid.wrap_y {
             y = wrap(y + r + h, grid.height()) - r - h;
         }
-        if x + w + r >= 0.0
-            && y + h + r >= 0.0
-            && x - r <= f64::from(vw)
-            && y - r <= f64::from(vh)
+        if x + w + r >= 0.0 && y + h + r >= 0.0 && x - r <= f64::from(vw) && y - r <= f64::from(vh)
         {
             out.push(Light {
                 x,
@@ -309,7 +306,8 @@ fn pool(radius: i32) -> Vec<u8> {
             let centre = (i as f64 + 0.5) * scale;
             let from = (centre - reach + 0.5).max(0.0) as usize;
             let to = ((centre + reach + 0.5) as usize).min(FULL);
-            let weigh = |x: usize| (1.0 - ((x as f64 - centre + 0.5) * (1.0 / reach)).abs()).max(0.0);
+            let weigh =
+                |x: usize| (1.0 - ((x as f64 - centre + 0.5) * (1.0 / reach)).abs()).max(0.0);
             let total: f64 = (from..to).map(weigh).sum();
             let fixed = |w: f64| (0.5 + w / total * f64::from(1 << 22)) as i32;
             (from, (from..to).map(|x| fixed(weigh(x))).collect())
@@ -427,6 +425,8 @@ impl Sky {
             Weather::Clear | Weather::Cloudy => return,
         };
         let snow = weather == Weather::Snow;
+        #[expect(clippy::approx_constant, reason = "the app uses this number too")]
+        const CIRCLE: f64 = 6.28;
         if self.made_for.replace((weather, wi, hi)) != Some((weather, wi, hi)) {
             let mut random = Random::new(11);
             let speeds = if snow { (6.0, 13.0) } else { (70.0, 110.0) };
@@ -435,7 +435,7 @@ impl Sky {
                     x: random.random() * w,
                     y: random.random() * h,
                     speed: random.uniform(speeds.0, speeds.1),
-                    sway: if snow { random.random() * 6.28 } else { 0.0 },
+                    sway: if snow { random.random() * CIRCLE } else { 0.0 },
                 })
                 .collect();
         }

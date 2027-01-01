@@ -69,15 +69,19 @@ impl Image {
     /// Pillow's `paste(top, at, top)`: mixes by the alpha of `top`, all four channels.
     /// `scale` enlarges it by a whole number first, `flip` mirrors it.
     pub fn paste(&mut self, top: &Self, at: (i32, i32), scale: i32, flip: bool) {
-        self.under(at, (top.width * scale, top.height * scale), |under, x, y| {
-            let x = if flip {
-                top.width - 1 - x / scale
-            } else {
-                x / scale
-            };
-            let over = top.pixels[(y / scale * top.width + x) as usize];
-            mix(under, over, over[3]);
-        });
+        self.under(
+            at,
+            (top.width * scale, top.height * scale),
+            |under, x, y| {
+                let x = if flip {
+                    top.width - 1 - x / scale
+                } else {
+                    x / scale
+                };
+                let over = top.pixels[(y / scale * top.width + x) as usize];
+                mix(under, over, over[3]);
+            },
+        );
     }
 
     /// Pillow's `alpha_composite(top)` for one pixel.

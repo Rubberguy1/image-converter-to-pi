@@ -59,11 +59,7 @@ fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<(
                 send(&mut to, &answer, &[])?;
             }
             Message::Snapshot { logical } => {
-                let picture = if logical {
-                    show.canvas()
-                } else {
-                    show.shown()
-                };
+                let picture = if logical { show.canvas() } else { show.shown() };
                 let header = json!({
                     "type": "snapshot",
                     "width": picture.width,

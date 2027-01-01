@@ -61,7 +61,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let next = stage.draw(now, &line.local, &mut picture);
                 to.write_all(&picture.rgb)?;
                 let next = next.map(|n| n.as_secs_f64());
-                writeln!(to, "{}", json!({"next": next, "scene": stage.scene_status()}))?;
+                writeln!(
+                    to,
+                    "{}",
+                    json!({"next": next, "scene": stage.scene_status()})
+                )?;
                 to.flush()?;
             }
         }

@@ -16,8 +16,8 @@ import random
 import httpx
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance
 
-from .. import perf
-from ..config import Settings
+from .. import perf, storage
+from ..config import DATA_DIR, Settings
 from ..display import Player
 from ..sprites import TRIGGER_EVENTS, SpriteRenderer, Trigger, anchor_offset, clean_clip_name, draw_bubble, visible_chars
 from ..imaging import (
@@ -54,6 +54,11 @@ log = logging.getLogger(__name__)
 _WEATHER_TTL = 600.0  # seconds between weather refreshes
 _WEATHER_RETRY = 60.0  # ...and after a failed one
 _PLAN_INTERVAL = 0.1   # how soon the engine hears that something happened
+# The scene that the engine starts with after a power cut, before the app is up. Written
+# once a scene has stayed the same for a while: not for every step of an edit.
+LAST_SCENE = DATA_DIR / "engine-scene.bin"
+_LAST_SCENE_AFTER = 30.0
+_LAST_SCENE_BYTES = 16 * 1024 * 1024
 _TOUR_SECONDS = 20.0  # how long the camera rests on each shot when touring
 _OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
 
@@ -203,6 +208,8 @@ class SceneRunner:
         # With the engine, scenes are described to it instead of drawn here.
         self._planner = Planner(self)
         self._plan_problem: str | None = None
+        self._at_rest: ScenePlan | None = None  # for LAST_SCENE, and when to write it
+        self._keep_at: float | None = None
         # The compositor ticks as fast as the fastest on-screen animation needs
         # (so GIFs play at native speed), capped only to bound runaway frame
         # rates. 60 covers every real-world GIF; 64x64 compositing is trivially
@@ -254,6 +261,7 @@ class SceneRunner:
         self._last_pushed = None
         if not scene.enabled:
             self._player.clear_scene()
+            self._forget_last_scene()
 
     def say(self, text: str, clip: str = "", duration: float = 5.0, widget_id: str | None = None) -> int:
         """Make the scene's sprite(s) say `text` (speech bubble) while playing
@@ -284,6 +292,7 @@ class SceneRunner:
         self._last_pushed = None  # switched on again, even the same frame is new
         if not enabled:
             self._player.clear_scene()
+            self._forget_last_scene()
 
     def push_value(self, name: str, value) -> None:
         self._values[name] = value
@@ -354,7 +363,12 @@ class SceneRunner:
                     if data != self._last_pushed:
                         self._last_pushed = data
                         self._player.set_scene(frame)
+                        if plan and plan.complete:
+                            self._keep_for_next_start(plan)
                     now = time.monotonic()
+                    if self._keep_at and now >= self._keep_at:
+                        self._keep_at = None
+                        await asyncio.to_thread(self._write_last_scene, self._at_rest)
                     if now - log_at >= 30.0:  # periodic load line in the terminal
                         log_at = now
                         c = perf.composite.stats()
@@ -450,6 +464,26 @@ class SceneRunner:
             if problem:
                 log.warning("the engine can't play this scene, so it's drawn here: %s", problem)
         return plan
+
+    def _keep_for_next_start(self, plan: ScenePlan) -> None:
+        rest = plan.at_rest()
+        if rest != self._at_rest:
+            self._at_rest, self._keep_at = rest, time.monotonic() + _LAST_SCENE_AFTER
+
+    def _write_last_scene(self, plan: ScenePlan) -> None:
+        line, parts = plan.message()
+        if sum(p.size for p in parts) > _LAST_SCENE_BYTES:
+            LAST_SCENE.unlink(missing_ok=True)
+            return
+        data = line + b"".join(p.pixels() for p in parts)
+        if not LAST_SCENE.exists() or LAST_SCENE.read_bytes() != data:
+            storage.save(LAST_SCENE, data)
+        if not self.scene.enabled:  # switched off meanwhile
+            LAST_SCENE.unlink(missing_ok=True)
+
+    def _forget_last_scene(self) -> None:
+        self._at_rest = self._keep_at = None
+        LAST_SCENE.unlink(missing_ok=True)
 
     def _composite(self) -> Image.Image:
         self._min_frame_ms = None
@@ -1153,6 +1187,10 @@ class SceneRunner:
                 self._world_states[widget.id] = st
         grid = st["grid"]
         dt = 0.0 if preview else now - st["last"]
+        if st.get("still"):
+            # Nothing moved, so the last frame may be a while ago. Whoever starts to move
+            # now does so with a step, not with a jump.
+            dt = min(dt, 1 / 60)
         st["last"], st["hour"], st["amb"] = now, hour, amb
 
         sprites = {n.id: self._sprites.get((n.config or {}).get("sprite_id")) if self._sprites else None for n in npcs}
@@ -1198,9 +1236,9 @@ class SceneRunner:
         else:
             focus = (vw / 2, vh / 2)
         cx, cy = step_camera(st["camera"], focus, vw, vh, grid, dt, smoothing)
-        if not preview and (moving or (cx, cy) != st.get("cam_last")):
+        st["still"] = not moving and st["camera"].rests and dt > 0  # the first frame can't tell
+        if not preview and not st["still"]:
             self._note_anim(33.0, 0)  # smooth motion while anything (or the camera) moves
-        st["cam_last"] = (cx, cy)
         if amb:
             falling = amb_mod.weather_frame_ms(amb)
             if falling or cfg.get("clock") == "fast":
