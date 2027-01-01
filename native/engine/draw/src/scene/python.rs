@@ -12,7 +12,7 @@ pub fn wrap(x: f64, size: f64) -> f64 {
     x.rem_euclid(size)
 }
 
-/// Adds up without losing the last digits, like Python's `sum` since 3.12.
+/// Adds up without losing the last digits, like `math.fsum`.
 pub fn sum(numbers: &[f64]) -> f64 {
     let (mut total, mut lost) = (0.0_f64, 0.0);
     for &x in numbers {

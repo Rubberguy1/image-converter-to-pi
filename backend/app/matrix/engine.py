@@ -159,6 +159,7 @@ class EngineDriver(MatrixDisplay):
                 "connected": self._sock is not None,
                 "problem": self._problem,
                 "version": self._hello.get("version"),
+                "plays_scene": isinstance(self._content, ScenePlan),
                 **{k: self._health.get(k) for k in ("refresh_hz", "lowest_refresh_hz", "draw_ms", "frames")},
             }
 

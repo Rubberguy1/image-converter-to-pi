@@ -285,8 +285,9 @@ sudo systemctl start pixel-pusher
 ## Trying the engine
 
 The [engine](../native/engine/README.md) is a separate small program that drives the panel
-instead of the app. GIFs stay smooth while the app is busy, and the picture stays up while
-the app restarts. It needs a Pi 2 or newer.
+instead of the app. Worlds and sprites move at up to 60 pictures a second instead of 30, also
+while the app is busy, and they live on while the app restarts. After a power cut the last
+scene is back before the app is. It needs a Pi 2 or newer.
 
 > It has passed its tests on a pretend panel but hasn't run on a real one yet.
 
@@ -304,6 +305,7 @@ cd ~/pixel-pusher && bash deploy/use-engine.sh --undo
 - The ready-made engine comes from GitHub, which builds it for `main`. On another branch, the
   script builds it on the Pi if [Rust](https://rustup.rs) is installed.
 - `update.sh` keeps the engine up to date.
+- `app.bench` (above) measures the engine too, once the script has put it there.
 - What the engine has to say: `journalctl -u pixel-engine -f`
 
 ## Fixing flicker (a proven recipe)

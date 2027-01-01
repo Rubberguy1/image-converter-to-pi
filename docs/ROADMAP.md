@@ -94,7 +94,7 @@ list. Bold ones were checked twice.
 
 - 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
   updates that can't break the panel. The engine can be tried
-  ([how](PI_SETUP.md#trying-the-engine)); worlds and sprites move into it next. Design and progress:
+  ([how](PI_SETUP.md#trying-the-engine)) and plays worlds and sprites. Design and progress:
   [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
 
 ## Music sync

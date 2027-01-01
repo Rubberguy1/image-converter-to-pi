@@ -1,8 +1,8 @@
 # The engine
 
 A small program that owns the LED panel. The app (`backend/`) tells it what to show; the
-engine plays animations, lays notifications over them and keeps the panel lit, also while
-the app is busy, restarting or gone.
+engine plays animations and whole scenes, lays notifications over them and keeps the panel
+lit, also while the app is busy, restarting or gone.
 
 It's optional. Without it, the app drives the panel itself, as always. To try it on a Pi,
 see "Trying the engine" in [PI_SETUP.md](../../docs/PI_SETUP.md). Why it exists and what
@@ -11,6 +11,7 @@ comes next: [performance architecture](../../docs/superpowers/specs/2026-12-31-p
 | Folder | What's in it |
 |---|---|
 | `draw/` | Pictures, animations, the overlay, and how panels are arranged. No files, clock or hardware, so it also builds for the browser. |
+| `draw/src/scene/` | Scenes: worlds and who lives there, characters, speech bubbles, daylight, weather. |
 | `daemon/` | The program: socket, settings, timing, and the matrix library. |
 | `virtual-panel/` | A pretend panel for tests. |
 
@@ -26,8 +27,14 @@ that run the app against the engine:
 
 ```bash
 ./fetch-library.sh && cargo build --features hardware && virtual-panel/build.sh
-cd ../../backend && python -m pytest tests/test_engine.py
+cargo build --release -p pixel-draw --example replay
+cd ../../backend && python -m pytest tests/test_engine.py tests/test_engine_live.py tests/test_engine_scenes.py
 ```
+
+The app can draw scenes too (`SceneRunner.render`), for previews and for panels without the
+engine. `test_engine_scenes.py` makes up scenes, lets things happen in them and compares the
+two pixel by pixel, so **a change to how something looks or moves has to be made in both**.
+`SCENE_SEEDS=500 SCENE_FIRST=1000` tries 500 other scenes than usual.
 
 `virtual-panel` is loaded into the engine and stands in for the Pi's pins: it follows every
 signal the library sends and works out how bright each LED would be. It shows that the
@@ -43,19 +50,47 @@ A Unix socket (`/run/pixel-pusher/engine.sock`), one JSON object per line. If it
 |---|---|
 | `content` | `width`, `height`, `durations` (ms per frame) and all frames in a row. Repeats by itself. No durations: blank. `physical: true`: skip the panel map. |
 | `overlay` | `width`, `height` and pixels, laid over the content. Without pixels: take it down. It also goes when the connection that set it closes. |
+| `scene` | A scene to play; see below |
 | `brightness` | `value`, 0–100 |
 | `map` | `cells`: which panel hangs where, and how it's turned |
-| `snapshot`, `health` | Asks for the answers below |
+| `snapshot`, `health` | Asks for the answers below. `logical: true`: the picture as people see it, not as the panels are wired. |
 | `restart` | Ends the program so it starts again with new settings (systemd starts it) |
 
 | From the engine | |
 |---|---|
 | `hello` | On connecting: `protocol`, `version`, `panel`, the `config` it runs with, and a `problem` if the panel can't be used |
 | `snapshot` | `width`, `height` and the pixels that are on the panel now |
-| `health` | `frames`, `draw_ms`, `refresh_hz`, `lowest_refresh_hz` |
+| `health` | `frames`, `draw_ms`, `refresh_hz`, `lowest_refresh_hz`, and what's going on in the `scene` |
+| `refused` | The `reason` a scene makes no sense. The app then draws it itself. |
 
 Unknown messages are ignored. An app that connects sends everything again, so nothing depends
 on earlier messages.
+
+### Scenes
+
+The app decides **what** happens: which animation a character plays, what it says, what the
+clock reads. It looks ten times a second and only sends what changed. The engine does what
+happens **in between**, up to 60 times a second: walking, routines, typing, the camera,
+daylight, lamps, rain.
+
+```json
+{"type": "scene", "bytes": 81920,
+ "parts": [{"key": "sprite/ab12/3", "kind": "sprite", "...": "..."}],
+ "layers": [{"kind": "fill", "color": [0, 0, 0]}, {"kind": "world", "map": "map/cd34/1", "people": ["..."]}]}
+```
+
+- `layers`, from back to front, is always the whole scene. Kinds: `fill`, `picture` (anything
+  the app drew), `sprite` and `world`. The fields are in `draw/src/scene/`.
+- `parts` are what the layers use, by name, and only those the engine doesn't have yet. Their
+  pixels follow the line in the same order. Kinds: `picture`, `sprite`, `map` and `font`. A
+  part no layer uses any more is forgotten.
+- Whoever is in the scene before and after a change carries on where they were. That's also
+  true when the app restarts, because characters and maps keep their names.
+- When the app goes away, people stop talking and live on.
+- The app saves the last scene as `backend/data/engine-scene.bin`, a `scene` message. The
+  engine starts with it, so after a power cut there's something to see before the app is up.
+
+### Settings
 
 Settings that need a restart (panel size, wiring, timing) are in `backend/data/engine.json`.
 The app writes that file; the engine only reads it, so it can start first. If the app sees

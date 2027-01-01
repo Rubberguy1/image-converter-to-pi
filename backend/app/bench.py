@@ -2,19 +2,22 @@
 
     cd backend && .venv/bin/python -m app.bench
 
-Takes about a minute. It needs no panel and no root, works in a temporary
+Takes about a minute and a half. It needs no panel and no root, works in a temporary
 folder (your library and scenes are never opened), and prints nothing that
 identifies you, so the output is safe to paste into an issue. For clean numbers
 stop the service first (`sudo systemctl stop pixel-pusher`) and start it after.
 
 Frame gaps are measured at the point where a frame is handed to the matrix
 library. The panel's own refresh rate is separate: see MATRIX_SHOW_REFRESH.
+
+If the engine (native/engine) is there, it plays the same village, without a panel.
 """
 from __future__ import annotations
 
 import asyncio
 import os
 import platform
+import subprocess
 import sys
 import tempfile
 import time
@@ -86,10 +89,10 @@ def _setup():
     matrix = NullMatrix()
     sprites, worlds = SpriteStore(), WorldStore(config.DATA_DIR)
 
-    def make(size, clock="20:00", weather="rain"):
+    def make(size, clock="20:00", weather="rain", player=None):
         screen = Screen()
         screen.content_size = size
-        runner = SceneRunner(Player(matrix), None, screen, sprites=sprites, worlds=worlds)
+        runner = SceneRunner(player or Player(matrix), None, screen, sprites=sprites, worlds=worlds)
         scene = runner.scene = create_village(worlds, sprites, size)
         scene.enabled = True
         scene.widgets[0].config.update(clock=clock, weather=weather)
@@ -150,6 +153,60 @@ async def pacing(make, matrix, size) -> dict[str, list[float]]:
     return gaps
 
 
+def find_engine() -> Path | None:
+    native = Path(__file__).resolve().parents[2] / "native" / "engine"
+    places = (native / "dist" / "pixel-engine", native / "target" / "release" / "pixel-engine")
+    return next((p for p in places if p.is_file()), None)
+
+
+async def engine(make, folder: Path, program: Path, size) -> str:
+    """The village on a rainy night, played by the engine."""
+    from .config import settings
+    from .display import Player
+    from .matrix.engine import EngineDriver
+
+    settings.matrix_engine_socket = str(folder / "engine.sock")
+    settings.matrix_panel_cols = settings.matrix_panel_rows = 64
+    settings.matrix_panels_wide, settings.matrix_panels_tall = size[0] // 64, size[1] // 64
+    settings.matrix_orientation, settings.matrix_panel_map = 0, []
+    driver = EngineDriver()
+    process = subprocess.Popen(
+        [program, "--panel", "none", "--config", folder / "engine.json", "--socket", settings.matrix_engine_socket],
+        stderr=subprocess.DEVNULL,
+    )
+    runner, _ = make(size, player=Player(driver))
+    runner._player.start()
+    await runner.start()
+
+    async def next_numbers() -> tuple[float, dict, int]:
+        """As soon as there are new ones."""
+        before = driver.status()["frames"]
+        while driver.status()["frames"] == before:
+            await asyncio.sleep(0.005)
+        ticks = _read(f"/proc/{process.pid}/stat").rsplit(")", 1)[1].split()[11:13]
+        return time.perf_counter(), driver.status(), sum(map(int, ticks))
+
+    async def measure() -> str:
+        while not (driver.scene_status() or {}).get("worlds"):
+            await asyncio.sleep(0.05)
+        await next_numbers()
+        t0, first, cpu0 = await next_numbers()
+        await asyncio.sleep(PACE_SECONDS)
+        t1, last, cpu1 = await next_numbers()
+        cpu = (cpu1 - cpu0) / os.sysconf("SC_CLK_TCK") / (t1 - t0) * 100
+        return f"{last['draw_ms']:.2f} ms per picture   {(last['frames'] - first['frames']) / (t1 - t0):.1f} fps   {cpu:.0f}% of one core"
+
+    try:
+        return await asyncio.wait_for(measure(), 60)
+    except TimeoutError:
+        return f"didn't work: {driver.status()['problem'] or 'no scene'}"
+    finally:
+        await runner.stop()
+        runner._player.shutdown()
+        process.terminate()
+        process.wait()
+
+
 def main() -> None:
     import shutil
 
@@ -176,6 +233,11 @@ def main() -> None:
                       f"slowest 1% {percentile(g, .99):.0f}   worst {max(g, default=0):.0f}")
             print(f"  one editor preview takes {percentile(previews, .5):.0f} ms" if previews
                   else f"  an editor preview takes over {PACE_SECONDS:.0f} s")
+        if program := find_engine():
+            print("\nThe same, played by the engine")
+            for size in SIZES:
+                name = f"{size[0]}x{size[1]}"
+                print(f"  {name:10s}{asyncio.run(engine(make, folder, program, size))}")
         pages = _read("/proc/self/statm").split()
         if pages:
             print(f"\nmemory    {int(pages[1]) * os.sysconf('SC_PAGE_SIZE') / 1e6:.0f} MB")

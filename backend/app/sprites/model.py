@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -140,7 +141,7 @@ class Clip:
 
     @property
     def period_ms(self) -> float:
-        return sum(self.frame_ms(i) for i in range(len(self.frames)))
+        return math.fsum(self.frame_ms(i) for i in range(len(self.frames)))  # the same on every Python version
 
     @property
     def min_frame_ms(self) -> float:

@@ -5,9 +5,25 @@ name: Engine for the Pi
 # deploy/get-engine.sh picks them up.
 on:
   push:
-    paths: ["native/engine/**", "backend/app/matrix/**", "backend/tests/test_engine.py", ".github/workflows/engine.yml"]
+    paths:
+      - "native/engine/**"
+      - "backend/app/matrix/**"
+      - "backend/app/display/**"
+      - "backend/app/scene/**"
+      - "backend/app/sprites/**"
+      - "backend/app/world/**"
+      - "backend/tests/**"
+      - ".github/workflows/engine.yml"
   pull_request:
-    paths: ["native/engine/**", "backend/app/matrix/**", "backend/tests/test_engine.py", ".github/workflows/engine.yml"]
+    paths:
+      - "native/engine/**"
+      - "backend/app/matrix/**"
+      - "backend/app/display/**"
+      - "backend/app/scene/**"
+      - "backend/app/sprites/**"
+      - "backend/app/world/**"
+      - "backend/tests/**"
+      - ".github/workflows/engine.yml"
   workflow_dispatch:
 
 permissions:
@@ -42,14 +58,16 @@ jobs:
       # The drawing part has to keep working in a browser.
       - run: cargo check --locked -p pixel-draw --target wasm32-unknown-unknown
 
-      # With the app, and with the real matrix library on a pretend panel.
+      # With the app, and with the real matrix library on a pretend panel. `replay` is for
+      # comparing scenes with the app's own drawing.
       - run: cargo build --locked --features hardware && virtual-panel/build.sh
+      - run: cargo build --locked --release -p pixel-draw --example replay
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
-      - run: pip install -r requirements-dev.txt && python -m pytest -q tests/test_engine.py
+      - run: pip install -r requirements-dev.txt && python -m pytest -q tests/test_engine.py tests/test_engine_live.py tests/test_engine_scenes.py
         working-directory: backend
 
   build:
