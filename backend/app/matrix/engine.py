@@ -1,8 +1,8 @@
 """Driver for the engine (native/engine): a small program that owns the panel.
 
-The app tells it what to show, over a local socket. The engine plays animations and lays
-notifications over them by itself, and keeps the panel lit while the app is busy,
-restarting or gone. If the engine isn't there, the app runs on and keeps trying.
+The app tells it what to show, over a local socket. The engine plays animations and whole
+scenes and lays notifications over them by itself, and keeps the panel lit while the app is
+busy, restarting or gone. If the engine isn't there, the app runs on and keeps trying.
 """
 from __future__ import annotations
 
@@ -13,23 +13,29 @@ import select
 import socket
 import threading
 import time
+from collections import deque
+from concurrent.futures import CancelledError, Future
 
 from PIL import Image
 
 from .. import storage
 from ..config import DATA_DIR, settings
 from ..imaging import Frame
+from ..scene.plan import ScenePlan
 from .base import MatrixDisplay
 from .layout import identify_frame, normalize_map, safe_wiring
 
 log = logging.getLogger(__name__)
 
-PROTOCOL = 1
+PROTOCOL = 2
 CONFIG_FILE = DATA_DIR / "engine.json"
 # Longer animations are sent frame by frame as they play, like a scene.
 MOST_BYTES = 48 * 1024 * 1024
 _RETRY = 1.0           # seconds between attempts to connect
 _HEALTH_EVERY = 5.0
+_SCENE_EVERY = 1.0     # with a scene on, that also says what's going on in it
+_ANSWER_WITHIN = 2.0
+_SEND_WITHIN = 10.0    # the largest map is over 30 MB
 # After a start, how long to wait before telling the engine that there's nothing to
 # show: it still has the last picture up, and usually the next one is on its way.
 _SETTLE = 5.0
@@ -62,8 +68,10 @@ def engine_config() -> dict:
     }
 
 
-def _same(a: list[Frame] | None, b: list[Frame]) -> bool:
-    return a is not None and len(a) == len(b) and all(
+def _same(a, b) -> bool:
+    if not isinstance(a, list) or not isinstance(b, list):
+        return a is b
+    return len(a) == len(b) and all(
         x.image is y.image and x.duration_ms == y.duration_ms for x, y in zip(a, b)
     )
 
@@ -77,7 +85,9 @@ class EngineDriver(MatrixDisplay):
         self._sock: socket.socket | None = None
         # What should be on the panel. Kept so it can be sent again when the engine
         # comes back. None: nothing said yet.
-        self._frames: list[Frame] | None = None
+        self._content: list[Frame] | ScenePlan | None = None
+        self._has: set[str] = set()     # the parts of scenes that the engine has
+        self._pictures: deque[Future] = deque()  # asked for, in the order they'll come
         self._identify: Image.Image | None = None
         self._overlay: Image.Image | None = None
         self._map: list | None = None
@@ -85,6 +95,7 @@ class EngineDriver(MatrixDisplay):
 
         self._problem: str | None = "connecting"
         self._hello: dict = {}
+        self._refused = False
         self._health: dict = {}
         self._settled_at = time.monotonic() + _SETTLE
 
@@ -103,17 +114,17 @@ class EngineDriver(MatrixDisplay):
         storage.save(CONFIG_FILE, json.dumps(self._config, indent=2))
 
     # --- what to show ---
-    def show(self, frames: list[Frame], overlay: Image.Image | None) -> bool:
-        if sum(3 * f.image.width * f.image.height for f in frames) > MOST_BYTES:
+    def show(self, frames: list[Frame] | ScenePlan, overlay: Image.Image | None) -> bool:
+        if isinstance(frames, list) and sum(3 * f.image.width * f.image.height for f in frames) > MOST_BYTES:
             return False
         with self._lock:
-            if not frames and self._frames is None and time.monotonic() < self._settled_at:
+            if not frames and self._content is None and time.monotonic() < self._settled_at:
                 return True
             if self._map != settings.matrix_panel_map:
                 self._send_map()
-            if self._identify is not None or not _same(self._frames, frames):
+            if self._identify is not None or not _same(self._content, frames):
                 self._identify = None
-                self._frames = frames
+                self._content = frames
                 self._send_content()
             if overlay is not self._overlay:
                 self._overlay = overlay
@@ -151,6 +162,27 @@ class EngineDriver(MatrixDisplay):
                 **{k: self._health.get(k) for k in ("refresh_hz", "lowest_refresh_hz", "draw_ms", "frames")},
             }
 
+    @property
+    def plays_scenes(self) -> bool:
+        """Also while it's away: it gets the scene when it's back. Not if it turned one
+        down, or is from before it could."""
+        return not self._refused and self._hello.get("protocol", PROTOCOL) == PROTOCOL
+
+    def scene_status(self) -> dict | None:
+        return self._health.get("scene")
+
+    def picture(self) -> Image.Image | None:
+        answer: Future = Future()
+        with self._lock:
+            if self._sock is None:
+                return None
+            self._pictures.append(answer)
+            self._send({"type": "snapshot", "logical": True})
+        try:
+            return answer.result(_ANSWER_WITHIN)
+        except (TimeoutError, CancelledError):
+            return None
+
     def close(self) -> None:
         """Leaves the panel as it is: the engine keeps it lit while the app restarts."""
         self._stop.set()
@@ -164,8 +196,11 @@ class EngineDriver(MatrixDisplay):
             return
         if pixels:
             message["bytes"] = len(pixels)
+        self._send_raw(json.dumps(message).encode() + b"\n", pixels)
+
+    def _send_raw(self, *data: bytes) -> None:
         try:
-            self._sock.sendall(json.dumps(message).encode() + b"\n" + pixels)
+            self._sock.sendall(b"".join(data))
         except OSError as exc:
             log.warning("engine: %s", exc)
             self._hang_up()
@@ -173,14 +208,25 @@ class EngineDriver(MatrixDisplay):
     def _send_content(self) -> None:
         if self._identify is not None:
             images, message = [self._identify], {"type": "content", "physical": True, "durations": [0]}
-        elif self._frames is None:
+        elif self._content is None:
+            return
+        elif isinstance(self._content, ScenePlan):
+            self._send_scene(self._content)
             return
         else:
-            images = [f.image for f in self._frames]
-            message = {"type": "content", "durations": [max(0, int(f.duration_ms)) for f in self._frames]}
+            images = [f.image for f in self._content]
+            message = {"type": "content", "durations": [max(0, int(f.duration_ms)) for f in self._content]}
         if images:
             message["width"], message["height"] = images[0].size
         self._send(message, b"".join(im.convert("RGB").tobytes() for im in images))
+
+    def _send_scene(self, plan: ScenePlan) -> None:
+        if self._sock is None:
+            return
+        line, new = plan.message(self._has)
+        # It forgets what a scene doesn't use any more.
+        self._has = set(plan.parts)
+        self._send_raw(line, *(part.pixels() for part in new))
 
     def _send_overlay(self) -> None:
         if self._overlay is None:
@@ -209,7 +255,7 @@ class EngineDriver(MatrixDisplay):
         while not self._stop.is_set():
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                    sock.settimeout(3)
+                    sock.settimeout(_SEND_WITHIN)
                     sock.connect(settings.matrix_engine_socket)
                     with sock.makefile("rb") as answers:
                         hello = json.loads(answers.readline() or b"null") or {}
@@ -222,7 +268,7 @@ class EngineDriver(MatrixDisplay):
                         else:
                             if self._start_talking(sock, hello):
                                 restarts = 0
-                            self._listen(sock, answers)
+                            self._listen(sock)
                 problem, detail = "the engine isn't running", "it hung up"
             except (OSError, ValueError) as exc:
                 problem, detail = "the engine isn't running", f"{type(exc).__name__}: {exc}"
@@ -232,6 +278,8 @@ class EngineDriver(MatrixDisplay):
             with self._lock:
                 self._sock = None
                 self._health = {}
+                while self._pictures:
+                    self._pictures.popleft().cancel()
                 changed, self._problem = self._problem != problem, problem
             if changed and not self._stop.is_set():
                 log.warning("engine: %s (%s); trying again every %g s", problem, detail, _RETRY)
@@ -249,6 +297,7 @@ class EngineDriver(MatrixDisplay):
             if self._stop.is_set():
                 return right
             self._sock, self._hello, self._problem = sock, hello, problem
+            self._has, self._refused = set(), False
             self._send({"type": "brightness", "value": self._brightness})
             self._send_map()
             self._send_content()
@@ -259,18 +308,41 @@ class EngineDriver(MatrixDisplay):
             log.info("engine: connected (version %s, panel: %s)", hello.get("version"), hello.get("panel"))
         return right
 
-    def _listen(self, sock: socket.socket, answers) -> None:
+    def _listen(self, sock: socket.socket) -> None:
         """Until the engine is gone."""
+        buffer = bytearray()
+        ask_at = time.monotonic()
         while not self._stop.is_set():
-            readable, _, _ = select.select([sock], [], [], _HEALTH_EVERY)
-            if not readable:
+            wait = ask_at - time.monotonic()
+            if wait <= 0:
                 with self._lock:
                     self._send({"type": "health"})
+                    ask_at = time.monotonic() + (_SCENE_EVERY if isinstance(self._content, ScenePlan) else _HEALTH_EVERY)
                 continue
-            line = answers.readline()
-            if not line:
+            if not select.select([sock], [], [], wait)[0]:
+                continue
+            data = sock.recv(1 << 16)
+            if not data:
                 return
-            message = json.loads(line)
-            if message.get("type") == "health":
-                with self._lock:
-                    self._health = message
+            buffer += data
+            while (end := buffer.find(b"\n")) >= 0:
+                message = json.loads(buffer[:end])
+                size = message.get("bytes", 0)
+                if len(buffer) < end + 1 + size:
+                    break  # the rest is on its way
+                pixels = bytes(buffer[end + 1:end + 1 + size])
+                del buffer[:end + 1 + size]
+                self._hear(message, pixels)
+
+    def _hear(self, message: dict, pixels: bytes) -> None:
+        kind = message.get("type")
+        with self._lock:
+            if kind == "health":
+                self._health = message
+            elif kind == "snapshot" and self._pictures:
+                answer = self._pictures.popleft()
+                if not answer.done():
+                    answer.set_result(Image.frombytes("RGB", (message["width"], message["height"]), pixels))
+            elif kind == "refused":
+                self._refused = True
+                log.error("engine: it can't play the scene, so the app draws it: %s", message.get("reason"))

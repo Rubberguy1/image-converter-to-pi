@@ -394,7 +394,7 @@ async def display_media(req: Request, media_id: str, body: SettingsIn | None = N
 async def display_current(req: Request):
     """Live mirror of what's on the panel right now (animated GIF if animated,
     e.g. a spinning album disc). 204 when the panel is blank."""
-    frames = _player(req).current_frames()
+    frames = await asyncio.to_thread(_player(req).current_frames)
     if not frames:
         return Response(status_code=204)
     resp = await asyncio.to_thread(lambda: _frames_response(_simulate_panel(frames)))

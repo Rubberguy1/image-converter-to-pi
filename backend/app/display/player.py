@@ -52,8 +52,9 @@ class Player:
         # Live screen-mirror frame (highest content priority below sleep). Each
         # streamed frame replaces the previous one in place.
         self._live: Image.Image | None = None
-        # Composited custom-scene frame (dashboard). Below live, above music.
-        self._scene: Image.Image | None = None
+        # The custom scene: a composited frame, or a plan for the engine to play
+        # (scene/plan.py). Below live, above music.
+        self._scene = None
         # When music mode is on, the panel is dedicated to album art: the manual
         # image is suppressed entirely (blank between tracks), not used as a
         # fallback. Turning it off returns control to the manual selection.
@@ -205,11 +206,19 @@ class Player:
             self._gen += 1
         self._wake.set()
 
-    def set_scene(self, image: Image.Image) -> None:
-        """Show a composited custom-scene frame (dashboard)."""
+    def plays_scenes(self) -> bool:
+        """Does set_scene take a plan (scene/plan.py)?"""
+        return self._matrix.plays_scenes
+
+    def scene_status(self) -> dict | None:
+        """What's going on in the scene that the engine plays, as of a moment ago."""
+        return self._matrix.scene_status()
+
+    def set_scene(self, scene) -> None:
+        """Show a composited custom-scene frame (dashboard), or a plan of one."""
         with self._lock:
             starting = self._scene is None
-            self._scene = image
+            self._scene = scene
             if starting:
                 self._gen += 1
         self._wake.set()
@@ -243,11 +252,14 @@ class Player:
     def current_frames(self) -> list[Frame]:
         """A snapshot of the frames currently on the panel (empty if blank), so
         the UI can mirror the live output. Includes the notification overlay so
-        the mirror shows what the panel really shows."""
+        the mirror shows what the panel really shows. May wait a moment for the
+        engine, so not for the event loop."""
         with self._lock:
             frames, _ = self._effective_locked()
             overlay = self._overlay if not self._asleep else None
-            frames = list(frames)
+        if not isinstance(frames, list):
+            image = self._matrix.picture()  # only the engine knows
+            return [Frame(image)] if image else []
         if overlay is None:
             return frames
         if not frames:
@@ -274,12 +286,14 @@ class Player:
 
     # --- internals ---
     def _effective_locked(self):
+        """(frames, or a plan for the engine; what that is)"""
         if self._asleep:
             return [], ("off", "Panel asleep", None)
         if self._live is not None:
             return [Frame(self._live)], ("live", "Screen mirror", None)
         if self._scene is not None:
-            return [Frame(self._scene)], ("scene", "Custom scene", None)
+            scene = [Frame(self._scene)] if isinstance(self._scene, Image.Image) else self._scene
+            return scene, ("scene", "Custom scene", None)
         if self._music is not None:
             return self._music, self._music_meta
         if self._music_mode:
@@ -313,6 +327,9 @@ class Player:
                     continue
             except Exception:
                 log.exception("matrix render failed")
+            if not isinstance(frames, list):
+                self._wait(0.5)  # a plan is only for the engine; the runner will notice
+                continue
 
             if gen != seen_gen:
                 seen_gen = gen

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::{Cell, Clip, Layout, Overlay, Picture, Wall};
+use crate::{Cell, Clip, Layout, Local, Overlay, Picture, Update, Wall, scene::Scene};
 
 /// How often the waiting dots move.
 const DOTS_TICK: Duration = Duration::from_millis(50);
@@ -15,6 +15,8 @@ pub enum Content {
     Clip(Clip),
     /// Already in the order the panels are wired in (the pattern that numbers them).
     Physical(Clip),
+    /// The scene that [`Stage::update_scene`] describes.
+    Scene,
 }
 
 /// Everything that's on the panel: the content, and maybe a notification over it.
@@ -25,6 +27,8 @@ pub struct Stage {
     content: Content,
     since: Duration,
     overlay: Option<Overlay>,
+    /// Kept while something else is on, so it can come back quickly.
+    scene: Scene,
 }
 
 impl Stage {
@@ -38,6 +42,7 @@ impl Stage {
             content: Content::Waiting,
             since: Duration::ZERO,
             overlay: None,
+            scene: Scene::default(),
         }
     }
 
@@ -62,9 +67,30 @@ impl Stage {
         self.overlay = overlay;
     }
 
-    /// Draws the moment `now`. Returns how long the picture stays the same, or None
-    /// if it only changes when something new is set.
-    pub fn draw(&mut self, now: Duration, out: &mut Picture) -> Option<Duration> {
+    /// Changes the scene, and shows it if something else was on.
+    pub fn update_scene(&mut self, update: Update) {
+        self.scene.update(update);
+        self.content = Content::Scene;
+    }
+
+    /// Nobody is there any more to end what the characters were asked to do.
+    pub fn leave_scene_alone(&mut self) {
+        self.scene.leave_alone();
+    }
+
+    /// What's going on in the scene, if one is on.
+    pub fn scene_status(&self) -> Option<serde_json::Value> {
+        matches!(self.content, Content::Scene).then(|| self.scene.status())
+    }
+
+    /// The last picture as people see it, whichever way the panels are wired.
+    pub fn canvas(&self) -> &Picture {
+        &self.canvas
+    }
+
+    /// Draws the moment `now`, when clocks say `local`. Returns how long the picture stays
+    /// the same, or None if it only changes when something new is set.
+    pub fn draw(&mut self, now: Duration, local: &Local, out: &mut Picture) -> Option<Duration> {
         let elapsed = now.saturating_sub(self.since);
         if let Content::Physical(clip) = &self.content {
             let (rgb, next) = clip.at(elapsed);
@@ -84,6 +110,10 @@ impl Stage {
             Content::Waiting => {
                 draw_dots(&mut self.canvas, elapsed);
                 Some(DOTS_TICK)
+            }
+            Content::Scene => {
+                let next = self.scene.draw(now.as_secs_f64(), local, &mut self.canvas);
+                next.map(Duration::from_secs_f64)
             }
             Content::Blank | Content::Physical(_) => {
                 self.canvas.clear();
@@ -151,17 +181,17 @@ mod tests {
     fn animations_start_when_they_are_set_and_overlays_do_not_restart_them() {
         let (mut stage, mut out) = stage(0);
         stage.set_content(Content::Clip(clip(&[100, 100], &[1, 2, 3, 4])), MS * 1050);
-        assert_eq!(stage.draw(MS * 1050, &mut out), Some(MS * 100));
+        assert_eq!(stage.draw(MS * 1050, &Local::default(), &mut out), Some(MS * 100));
         assert_eq!(out.rgb, [1, 1, 1, 2, 2, 2]);
         stage.set_overlay(Some(Overlay {
             width: 1,
             height: 1,
             rgba: vec![9, 9, 9, 255],
         }));
-        assert_eq!(stage.draw(MS * 1160, &mut out), Some(MS * 90));
+        assert_eq!(stage.draw(MS * 1160, &Local::default(), &mut out), Some(MS * 90));
         assert_eq!(out.rgb, [9, 9, 9, 4, 4, 4]);
         stage.set_overlay(None);
-        stage.draw(MS * 1170, &mut out);
+        stage.draw(MS * 1170, &Local::default(), &mut out);
         assert_eq!(out.rgb, [3, 3, 3, 4, 4, 4]);
     }
 
@@ -174,7 +204,7 @@ mod tests {
             height: 1,
             rgba: vec![9, 9, 9, 255],
         }));
-        assert_eq!(stage.draw(MS, &mut out), None);
+        assert_eq!(stage.draw(MS, &Local::default(), &mut out), None);
         assert_eq!(out.rgb, [0, 0, 0, 9, 9, 9]);
     }
 
@@ -187,7 +217,7 @@ mod tests {
             rgba: vec![9, 9, 9, 255],
         }));
         stage.set_content(Content::Physical(clip(&[0], &[1, 2])), MS);
-        stage.draw(MS, &mut out);
+        stage.draw(MS, &Local::default(), &mut out);
         assert_eq!(out.rgb, [1, 1, 1, 2, 2, 2]);
     }
 
@@ -205,7 +235,7 @@ mod tests {
         });
         let mut out = stage.output();
         stage.set_content(Content::Clip(clip(&[0], &[1, 2])), MS);
-        stage.draw(MS, &mut out);
+        stage.draw(MS, &Local::default(), &mut out);
         assert_eq!(out.rgb, [1, 1, 1, 2, 2, 2]);
         stage.set_map(vec![
             Cell {
@@ -217,7 +247,7 @@ mod tests {
                 rot: 0,
             },
         ]);
-        stage.draw(MS, &mut out);
+        stage.draw(MS, &Local::default(), &mut out);
         assert_eq!(out.rgb, [2, 2, 2, 1, 1, 1]);
     }
 
@@ -225,12 +255,12 @@ mod tests {
     fn a_picture_of_another_size_leaves_nothing_behind() {
         let (mut stage, mut out) = stage(0);
         stage.set_content(Content::Clip(clip(&[0], &[7, 7])), MS);
-        stage.draw(MS, &mut out);
+        stage.draw(MS, &Local::default(), &mut out);
         stage.set_content(
             Content::Clip(Clip::new(1, 2, &[0], vec![5; 6]).unwrap()),
             MS,
         );
-        stage.draw(MS, &mut out);
+        stage.draw(MS, &Local::default(), &mut out);
         assert_eq!(out.rgb, [5, 5, 5, 0, 0, 0]);
     }
 
@@ -250,7 +280,7 @@ mod tests {
             let mut stage = Stage::new(layout);
             let mut out = stage.output();
             for ms in (0..3000).step_by(50) {
-                assert_eq!(stage.draw(MS * ms, &mut out), Some(DOTS_TICK));
+                assert_eq!(stage.draw(MS * ms, &Local::default(), &mut out), Some(DOTS_TICK));
                 let brightest = out.rgb.iter().max().unwrap();
                 assert!(
                     (25..=128).contains(brightest),

@@ -52,8 +52,18 @@ fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<(
             Message::Overlay(overlay) => show.set_overlay(id, overlay),
             Message::Brightness(percent) => show.set_brightness(percent),
             Message::Map(cells) => show.set_map(cells),
-            Message::Snapshot => {
-                let picture = show.shown();
+            Message::Scene(Ok(update)) => show.update_scene(id, *update),
+            Message::Scene(Err(reason)) => {
+                eprintln!("app {id} sent a scene that doesn't make sense: {reason}");
+                let answer = json!({"type": "refused", "reason": reason});
+                send(&mut to, &answer, &[])?;
+            }
+            Message::Snapshot { logical } => {
+                let picture = if logical {
+                    show.canvas()
+                } else {
+                    show.shown()
+                };
                 let header = json!({
                     "type": "snapshot",
                     "width": picture.width,
@@ -63,6 +73,7 @@ fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<(
                 send(&mut to, &header, &picture.rgb)?;
             }
             Message::Health => {
+                let scene = show.scene_status();
                 let health = show.health();
                 let round = |x: f64| (x * 100.0).round() / 100.0;
                 let hz = health.refresh_hz();
@@ -72,6 +83,7 @@ fn talk(id: u64, stream: UnixStream, show: &Show, hello: &Value) -> io::Result<(
                     "draw_ms": round(health.draw_ms()),
                     "refresh_hz": hz.map(|(average, _)| round(average)),
                     "lowest_refresh_hz": hz.map(|(_, lowest)| round(lowest)),
+                    "scene": scene,
                 });
                 drop(health);
                 send(&mut to, &answer, &[])?;

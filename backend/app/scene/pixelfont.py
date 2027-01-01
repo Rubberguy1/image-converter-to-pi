@@ -162,6 +162,10 @@ class EmbeddedFont:
             return 0
         return (len(text) * self.advance - 1) * scale
 
+    def advance_of(self, char: str) -> float:
+        """Pixels from this character to the next."""
+        return self.advance
+
     def draw(self, base: Image.Image, x: int, y: int, text: str, color, scale: int) -> None:
         draw = ImageDraw.Draw(base)
         fallback = self.glyphs.get("?")
@@ -192,6 +196,9 @@ class FreeTypeFont:
         if not text:
             return 0
         return int(round(self._font.getlength(text))) * scale
+
+    def advance_of(self, char: str) -> float:
+        return self._font.getlength(char)
 
     def draw(self, base: Image.Image, x: int, y: int, text: str, color, scale: int) -> None:
         if not text:

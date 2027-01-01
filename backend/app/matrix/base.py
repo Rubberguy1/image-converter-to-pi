@@ -17,11 +17,21 @@ class MatrixDisplay(ABC):
     backend: str  # "hardware" | "emulator" | "engine" — for status reporting
     unsupported: list[str] = []  # settings in use that the installed library is too old for
 
-    def show(self, frames: list, overlay: Image.Image | None) -> bool:
+    plays_scenes: bool = False  # can `show` take a ScenePlan (scene/plan.py)?
+
+    def show(self, frames, overlay: Image.Image | None) -> bool:
         """For a display that plays animations and lays the notification over them by
-        itself: here's everything (no frames: blank). False if it can't, then it gets
-        the finished pictures one by one."""
+        itself: here's everything (no frames: blank; or a plan of a scene). False if it
+        can't, then it gets the finished pictures one by one."""
         return False
+
+    def picture(self) -> Image.Image | None:
+        """What's on a display that plays scenes, if it can tell. May take a moment."""
+        return None
+
+    def scene_status(self) -> dict | None:
+        """What's going on in the scene it plays."""
+        return None
 
     def status(self) -> dict | None:
         """How the display is doing, if it can tell."""

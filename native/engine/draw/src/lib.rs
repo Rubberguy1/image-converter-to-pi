@@ -5,10 +5,12 @@
 
 mod clip;
 mod picture;
+mod scene;
 mod stage;
 mod wall;
 
 pub use clip::Clip;
 pub use picture::{Overlay, Picture};
+pub use scene::{Local, Update};
 pub use stage::{Content, Stage};
 pub use wall::{Cell, Layout, Wall};

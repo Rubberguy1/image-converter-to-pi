@@ -8,9 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pixel_draw::{Cell, Content, Overlay, Picture, Stage};
+use pixel_draw::{Cell, Content, Overlay, Picture, Stage, Update};
 
-use crate::panel::Panel;
+use crate::{clock, panel::Panel};
 
 /// How often to measure one refresh of the panel. It costs up to one refresh of
 /// waiting, so not on every frame.
@@ -20,7 +20,6 @@ const BUSY: Duration = Duration::from_millis(25);
 const MEASUREMENTS: usize = 30;
 
 pub struct Show {
-    start: Instant,
     state: Mutex<State>,
     changed: Condvar,
     /// The picture that's on the panel, in the order it's wired in.
@@ -30,8 +29,9 @@ pub struct Show {
 
 struct State {
     stage: Stage,
-    /// Which connection the notification came from.
+    /// Which connection the notification came from, and which the scene.
     overlay_from: u64,
+    scene_from: u64,
     brightness: u8,
     dirty: bool,
     stop: bool,
@@ -69,10 +69,10 @@ impl Show {
     pub fn new(stage: Stage) -> Self {
         let shown = Mutex::new(stage.output());
         Self {
-            start: Instant::now(),
             state: Mutex::new(State {
                 stage,
                 overlay_from: 0,
+                scene_from: 0,
                 brightness: 70,
                 dirty: true,
                 stop: false,
@@ -91,7 +91,7 @@ impl Show {
     }
 
     pub fn set_content(&self, content: Content) {
-        self.change(|s| s.stage.set_content(content, self.start.elapsed()));
+        self.change(|s| s.stage.set_content(content, clock::now()));
     }
 
     pub fn set_overlay(&self, from: u64, overlay: Option<Overlay>) {
@@ -101,12 +101,22 @@ impl Show {
         });
     }
 
+    pub fn update_scene(&self, from: u64, update: Update) {
+        self.change(|s| {
+            s.stage.update_scene(update);
+            s.scene_from = from;
+        });
+    }
+
     /// The connection is gone. The content stays, but a notification would hang there
-    /// forever.
+    /// forever, and someone who's speaking would never stop.
     pub fn gone(&self, from: u64) {
         self.change(|s| {
             if s.overlay_from == from {
                 s.stage.set_overlay(None);
+            }
+            if s.scene_from == from {
+                s.stage.leave_scene_alone();
             }
         });
     }
@@ -128,6 +138,15 @@ impl Show {
         lock(&self.shown).clone()
     }
 
+    /// The same, the way people see it.
+    pub fn canvas(&self) -> Picture {
+        lock(&self.state).stage.canvas().clone()
+    }
+
+    pub fn scene_status(&self) -> Option<serde_json::Value> {
+        lock(&self.state).stage.scene_status()
+    }
+
     pub fn health(&self) -> MutexGuard<'_, Health> {
         lock(&self.health)
     }
@@ -142,7 +161,7 @@ impl Show {
         loop {
             let mut state = lock(&self.state);
             let now = loop {
-                let now = self.start.elapsed();
+                let now = clock::now();
                 let wake = due.into_iter().chain(measure_at).min();
                 if state.dirty || state.stop || wake.is_some_and(|at| at <= now) {
                     break now;
@@ -163,10 +182,10 @@ impl Show {
             let mut just_shown = false;
             let mut busy = false;
             if mem::take(&mut state.dirty) || due.is_some_and(|at| at <= now) {
-                due = state.stage.draw(now, &mut picture).map(|wait| now + wait);
+                due = state.stage.draw(now, &clock::local(), &mut picture).map(|wait| now + wait);
                 let wanted = state.brightness;
                 drop(state);
-                let took = self.start.elapsed() - now;
+                let took = clock::now() - now;
 
                 let brighter = brightness != Some(wanted);
                 if brighter || current != picture {
@@ -191,10 +210,10 @@ impl Show {
             } else {
                 drop(state);
             }
-            if measure_at.is_some_and(|at| at <= self.start.elapsed()) && !busy {
+            if measure_at.is_some_and(|at| at <= clock::now()) && !busy {
                 // Showing a picture ends exactly when a refresh starts.
                 measure_at = ((just_shown || panel.wait_refresh()) && self.measure(panel))
-                    .then(|| self.start.elapsed() + MEASURE_EVERY);
+                    .then(|| clock::now() + MEASURE_EVERY);
             }
         }
     }

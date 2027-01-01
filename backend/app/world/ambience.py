@@ -127,16 +127,19 @@ def ambience(cfg: dict, hour: float, lat: float = 0.0, lon: float = 0.0, live_co
 
 
 # --- drawing ---
-def _in_hours(spec: str, hour: float) -> bool:
-    """A light's own hours, "17:00-23:00" (may pass midnight); "" = all night."""
-    if not spec:
-        return True
-    a, _, b = spec.partition("-")
+def light_hours(spec: str) -> tuple[int, int] | None:
+    """A light's own hours, "17:00-23:00", in minutes after midnight; "" = all night (None)."""
+    a, _, b = (spec or "").partition("-")
     start, end = parse_hm(a.strip()), parse_hm(b.strip())
-    if start is None or end is None:
+    return None if start is None or end is None else (start, end)
+
+
+def _in_hours(spec: str, hour: float) -> bool:
+    hours = light_hours(spec)
+    if hours is None:
         return True
-    m = hour * 60
-    return start <= m < end if start <= end else (m >= start or m < end)
+    (start, end), m = hours, hour * 60
+    return start <= m < end if start <= end else (m >= start or m < end)  # may pass midnight
 
 
 _glow_cache: dict[tuple, Image.Image] = {}

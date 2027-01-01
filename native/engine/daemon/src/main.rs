@@ -1,6 +1,7 @@
 //! Pixel Pusher's engine: a small program that owns the LED panel and keeps it lit,
 //! whatever the app (backend/) is doing. See ../../README.md.
 
+mod clock;
 mod config;
 mod panel;
 mod protocol;

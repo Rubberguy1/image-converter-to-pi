@@ -3,12 +3,12 @@
 
 use std::io::{self, BufRead, ErrorKind, Read};
 
-use pixel_draw::{Cell, Clip, Content, Overlay};
+use pixel_draw::{Cell, Clip, Content, Overlay, Update};
 use serde::Deserialize;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
-const LONGEST_LINE: u64 = 256 * 1024;
+const LONGEST_LINE: u64 = 2 * 1024 * 1024;
 const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -18,8 +18,13 @@ pub enum Message {
     Brightness(u8),
     /// Which panel hangs where.
     Map(Vec<Cell>),
+    /// A change to the scene, or what's wrong with it.
+    Scene(Result<Box<Update>, String>),
     /// What's on the panel right now?
-    Snapshot,
+    Snapshot {
+        /// The way people see it, not the way the panels are wired.
+        logical: bool,
+    },
     Health,
     /// Start over, with the settings that are in the file by now.
     Restart,
@@ -42,6 +47,8 @@ struct Header {
     durations: Vec<u32>,
     #[serde(default)]
     physical: bool,
+    #[serde(default)]
+    logical: bool,
     #[serde(default)]
     value: u8,
     #[serde(default)]
@@ -108,7 +115,10 @@ pub fn read(from: &mut impl BufRead) -> io::Result<Option<Message>> {
                     .collect(),
             )
         }
-        "snapshot" => Message::Snapshot,
+        "scene" => Message::Scene(Update::parse(&line, &pixels).map(Box::new)),
+        "snapshot" => Message::Snapshot {
+            logical: header.logical,
+        },
         "health" => Message::Health,
         "restart" => Message::Restart,
         _ => Message::Unknown(header.kind),

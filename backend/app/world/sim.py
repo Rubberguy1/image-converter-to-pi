@@ -97,7 +97,8 @@ def spawn_npc(grid: Grid, world: dict, spawn: str) -> Npc:
     return Npc(x=px, y=py, home=(px, py), facing="right" if grid.view == "side" else "down")
 
 
-def _brain(brain: dict | None) -> tuple[str, float, float, float, float]:
+def brain_settings(brain: dict | None) -> tuple[str, float, float, float, float]:
+    """(what it does when left alone, how far from home, how fast, shortest and longest pause)"""
     b = {**DEFAULT_BRAIN, **(brain or {})}
     wander = {**DEFAULT_BRAIN["wander"], **(b.get("wander") or {})}
     lo, hi = (list(wander.get("pause") or [2, 6]) + [6])[:2]
@@ -174,7 +175,7 @@ def fall(npc: Npc, grid: Grid, dt: float) -> bool:
 
 def step_npc(npc: Npc, grid: Grid, brain: dict, dt: float, now: float, rng: random.Random, paused: bool) -> None:
     dt = max(0.0, min(MAX_DT, dt))
-    base, radius, speed, lo, hi = _brain(brain)
+    base, radius, speed, lo, hi = brain_settings(brain)
 
     if fall(npc, grid, dt):
         return
