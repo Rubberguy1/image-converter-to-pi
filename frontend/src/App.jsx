@@ -12,6 +12,7 @@ import SettingsModal from "./components/SettingsModal.jsx";
 import SceneCanvas from "./components/SceneCanvas.jsx";
 import SceneControls from "./components/SceneControls.jsx";
 import SceneSidebar from "./components/SceneSidebar.jsx";
+import SceneConflict from "./components/SceneConflict.jsx";
 import HeaderDropdown from "./components/HeaderDropdown.jsx";
 import PowerWidget from "./components/PowerWidget.jsx";
 import PerfBadge from "./components/PerfBadge.jsx";
@@ -40,7 +41,7 @@ export default function App() {
   const [view, setView] = useState(() => localStorage.getItem("pp.view") || "scenes");
   const [studioId, setStudioId] = useState(null);
   const openStudio = useCallback((spriteId) => {
-    setStudioId(spriteId || null);
+    if (spriteId) setStudioId(spriteId);
     setView("sprites");
   }, []);
   const [toast, setToast] = useState(null);
@@ -62,9 +63,15 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), action ? 6000 : 3000);
   }, []);
 
+  const asked = useRef(0);
+  const answered = useRef(0);
   const refreshStatus = useCallback(async () => {
+    const n = ++asked.current;
     try {
-      setStatus(await api.status());
+      const s = await api.status();
+      if (n < answered.current) return; // a newer answer was faster
+      answered.current = n;
+      setStatus(s);
       setError(null);
     } catch (e) {
       setError(e.message);
@@ -102,7 +109,7 @@ export default function App() {
     localStorage.setItem("pp.view", view);
   }, [view]);
 
-  const sc = useScene(showToast, refreshStatus, items);
+  const sc = useScene(showToast, refreshStatus, items, status);
   const isMobile = useIsMobile();
 
   // The starter village is saved as a scene; open it unless that would throw
@@ -163,16 +170,28 @@ export default function App() {
   );
 
   useEffect(() => {
+    // Pause the status poll while the tab is hidden — a background tab
+    // shouldn't keep the Pi answering requests nobody is looking at. Coming back
+    // to it asks at once: another device may have changed things.
+    const poll = () => !document.hidden && refreshStatus();
     refreshStatus();
+    const t = setInterval(poll, 4000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [refreshStatus]);
+
+  // Everything else once the Pi has answered, however long that took.
+  const online = Boolean(status);
+  useEffect(() => {
+    if (!online) return;
     refreshMedia();
     refreshSprites();
     refreshWorlds();
     api.listFonts().then((r) => r.fonts?.length && setFonts(r.fonts)).catch(() => {});
-    // Pause the status poll while the tab is hidden — a background tab
-    // shouldn't keep the Pi answering requests nobody is looking at.
-    const t = setInterval(() => !document.hidden && refreshStatus(), 4000);
-    return () => clearInterval(t);
-  }, [refreshStatus, refreshMedia, refreshSprites, refreshWorlds]);
+  }, [online, refreshMedia, refreshSprites, refreshWorlds]);
 
   // Push this device's battery % so a scene "value" widget named "battery" works.
   useEffect(() => {
@@ -201,7 +220,6 @@ export default function App() {
         onConnect={() => {
           setError(null);
           refreshStatus();
-          refreshMedia();
         }}
       />
     );
@@ -235,6 +253,8 @@ export default function App() {
     </div>
   );
 
+  const conflictEl = sc.conflict && <SceneConflict sc={sc} media={items} sprites={sprites} />;
+
   if (isMobile) {
     return (
       <div className="app mobile">
@@ -256,6 +276,7 @@ export default function App() {
           studioId={studioId}
           setStudioId={setStudioId}
         />
+        {conflictEl}
         {toastEl}
       </div>
     );
@@ -330,7 +351,8 @@ export default function App() {
           <SpriteStudio
             sprites={sprites}
             onChanged={refreshSprites}
-            initialId={studioId}
+            selId={studioId}
+            onSelect={setStudioId}
             onToast={showToast}
           />
         </main>
@@ -368,8 +390,7 @@ export default function App() {
               <WorldsPanel
                 worlds={worlds}
                 onAddWorld={(w) => {
-                  sc.addWorld(w, dims.cols, dims.rows);
-                  showToast(`Added "${w.name}" — now set sprites to "On world"`);
+                  if (sc.addWorld(w, dims.cols, dims.rows)) showToast(`Added "${w.name}" — now set sprites to "On world"`);
                 }}
                 onOpenVillage={openVillage}
                 onChanged={refreshWorlds}
@@ -379,8 +400,7 @@ export default function App() {
               <Gallery
                 items={items}
                 onAddImage={(item) => {
-                  sc.addImage(item, dims.cols, dims.rows);
-                  showToast(`Added "${item.name}" to the scene`);
+                  if (sc.addImage(item, dims.cols, dims.rows)) showToast(`Added "${item.name}" to the scene`);
                 }}
                 onChanged={refreshMedia}
                 onToast={showToast}
@@ -389,8 +409,7 @@ export default function App() {
               <SpritesPanel
                 sprites={sprites}
                 onAddSprite={(sp) => {
-                  sc.addSprite(sp, dims.cols, dims.rows);
-                  showToast(`Added "${sp.name}" to the scene`);
+                  if (sc.addSprite(sp, dims.cols, dims.rows)) showToast(`Added "${sp.name}" to the scene`);
                 }}
                 onOpenStudio={openStudio}
               />
@@ -427,6 +446,7 @@ export default function App() {
         />
       )}
 
+      {conflictEl}
       {toastEl}
     </div>
   );

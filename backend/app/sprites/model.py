@@ -8,6 +8,7 @@ widget. It is made of:
     cols×rows grid (with gaps) to yield many frames. Frames are numbered in
     region order, row-major within a region,
   * **clips** — named animations: an ordered list of frame indices + fps + loop,
+    optionally with a duration per frame and mirrored as a whole,
   * **triggers** — an ordered priority list mapping panel events (a notification,
     music playing, a track change, a pushed value, the time of day, an explicit
     "say") to the clip that should play; `idle_clip` is the fallback.
@@ -18,13 +19,14 @@ Layout:
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import re
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image
@@ -43,6 +45,11 @@ PRESET_CLIPS = ["idle", "talk", "dance", "wave", "sleep", "happy", "sad"]
 TRIGGER_EVENTS = ["say", "notification", "track", "music", "value", "time"]
 ANCHORS = ["top-left", "top-center", "top-right", "center",
            "bottom-left", "bottom-center", "bottom-right"]
+# A sheet is decoded to RGBA (4 bytes/px) to draw it, so its size is bounded: a
+# small PNG can unpack to more memory than a Pi has.
+MAX_SHEET_SIDE = 8192
+MAX_SHEET_PIXELS = 4096 * 4096
+MAX_FRAME_MS = 60_000
 _CLIP_NAME = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -90,26 +97,33 @@ class Region:
     def count(self) -> int:
         return max(1, self.cols) * max(1, self.rows)
 
-    def cells(self) -> list[tuple[int, int, int, int]]:
-        """(l, t, r, b) boxes for every frame this region yields, numbered
-        by rows (left→right, top→bottom) or by columns (top→bottom, left→right)."""
-        out = []
-        cols, rows = max(1, self.cols), max(1, self.rows)
-        cell = lambda c, r: (  # noqa: E731
-            self.x + c * (self.w + self.gap_x),
-            self.y + r * (self.h + self.gap_y),
-            self.x + c * (self.w + self.gap_x) + self.w,
-            self.y + r * (self.h + self.gap_y) + self.h,
-        )
+    def cell(self, i: int) -> tuple[int, int, int, int]:
+        """(l, t, r, b) of the i-th frame, numbered by rows (left→right,
+        top→bottom) or by columns (top→bottom, left→right)."""
+        c, r = self.col_row(i)
+        l, t = self.x + c * (self.w + self.gap_x), self.y + r * (self.h + self.gap_y)
+        return (l, t, l + self.w, t + self.h)
+
+    def col_row(self, i: int) -> tuple[int, int]:
         if self.order == "cols":
-            for c in range(cols):
-                for r in range(rows):
-                    out.append(cell(c, r))
-        else:
-            for r in range(rows):
-                for c in range(cols):
-                    out.append(cell(c, r))
-        return out
+            return divmod(i, max(1, self.rows))
+        r, c = divmod(i, max(1, self.cols))
+        return c, r
+
+    def cells(self) -> list[tuple[int, int, int, int]]:
+        return [self.cell(i) for i in range(self.count)]
+
+    def fitted(self, sheet_w: int, sheet_h: int) -> "Region":
+        """This region kept on its sheet: the first tile lies on the sheet and
+        every repeat starts on it. (A tile may still hang over the edge; the
+        part outside is transparent.)"""
+        x, y = max(0, min(sheet_w - 1, self.x)), max(0, min(sheet_h - 1, self.y))
+        w, h = max(1, min(sheet_w - x, self.w)), max(1, min(sheet_h - y, self.h))
+        return replace(
+            self, x=x, y=y, w=w, h=h,
+            cols=max(1, min(self.cols, (sheet_w - x - 1) // (w + self.gap_x) + 1)),
+            rows=max(1, min(self.rows, (sheet_h - y - 1) // (h + self.gap_y) + 1)),
+        )
 
 
 @dataclass
@@ -117,10 +131,37 @@ class Clip:
     frames: list[int] = field(default_factory=list)  # frame indices, in play order
     fps: float = 6.0
     loop: bool = True
+    durations: list[int] = field(default_factory=list)  # ms per entry of `frames`; 0/missing = 1000 / fps
+    flip: bool = False                                  # mirror the whole animation left↔right
+
+    def frame_ms(self, i: int) -> float:
+        d = self.durations[i] if i < len(self.durations) else 0
+        return float(d) if d > 0 else 1000.0 / max(0.5, self.fps)
 
     @property
     def period_ms(self) -> float:
-        return len(self.frames) / max(0.5, self.fps) * 1000.0
+        return sum(self.frame_ms(i) for i in range(len(self.frames)))
+
+    @property
+    def min_frame_ms(self) -> float:
+        return min((self.frame_ms(i) for i in range(len(self.frames))), default=1000.0)
+
+    def index_at(self, t_ms: float) -> int:
+        """Which entry of `frames` shows `t_ms` after the animation started.
+        A clip that doesn't loop holds its last frame."""
+        n = len(self.frames)
+        if n <= 1:
+            return 0
+        if not any(d > 0 for d in self.durations[:n]):
+            step = int(t_ms / 1000.0 * max(0.5, self.fps))
+            return step % n if self.loop else min(n - 1, step)
+        if self.loop:
+            t_ms = t_ms % self.period_ms
+        for i in range(n):
+            t_ms -= self.frame_ms(i)
+            if t_ms < 0:
+                return i
+        return n - 1
 
 
 @dataclass
@@ -190,20 +231,26 @@ class Sprite:
         return sum(r.count for r in self.regions)
 
     def frame_at(self, index: int) -> tuple[str, tuple[int, int, int, int]]:
-        boxes = self.frame_boxes()
-        if not boxes:
+        """(sheet_id, (l, t, r, b)) of one frame; out-of-range indices clamp."""
+        n = self.frame_count
+        if not n:
             sh = self.sheet(None)
             return (sh.id if sh else "", (0, 0, sh.w if sh else 1, sh.h if sh else 1))
-        return boxes[max(0, min(len(boxes) - 1, index))]
+        i = max(0, min(n - 1, index))
+        for reg in self.regions:
+            if i < reg.count:
+                sh = self.sheet(reg.sheet)
+                return (sh.id if sh else "", reg.cell(i))
+            i -= reg.count
+        raise AssertionError("unreachable: index is within frame_count")
 
     @property
     def box(self) -> tuple[int, int]:
         """The widget box at scale 1: the largest frame's size."""
-        boxes = [b for _, b in self.frame_boxes()]
-        if not boxes:
+        if not self.regions:
             sh = self.sheet(None)
             return (sh.w, sh.h) if sh else (16, 16)
-        return (max(b[2] - b[0] for b in boxes), max(b[3] - b[1] for b in boxes))
+        return (max(r.w for r in self.regions), max(r.h for r in self.regions))
 
     def clip_or_fallback(self, name: str | None) -> tuple[str, Clip]:
         """The named clip; else the idle clip; else the first clip; else a
@@ -220,7 +267,9 @@ class Sprite:
         return "", Clip(frames=[0], fps=1, loop=True)
 
     # --- (de)serialisation ---
-    def to_json(self) -> dict:
+    def to_json(self, frames: bool = True) -> dict:
+        """`frames=False` leaves out the per-frame rectangles (derivable from
+        the regions, and megabytes for a big tileset) — used by the list."""
         first = self.sheet(None)
         d = {
             "id": self.id,
@@ -243,8 +292,9 @@ class Sprite:
             "version": self.version,
         }
         bw, bh = self.box
-        d["frames"] = [{"sheet": sid, "x": b[0], "y": b[1], "w": b[2] - b[0], "h": b[3] - b[1]} for sid, b in self.frame_boxes()]
-        d["frame_count"] = len(d["frames"])
+        if frames:
+            d["frames"] = [{"sheet": sid, "x": b[0], "y": b[1], "w": b[2] - b[0], "h": b[3] - b[1]} for sid, b in self.frame_boxes()]
+        d["frame_count"] = self.frame_count
         d["box"] = {"w": bw, "h": bh}
         d["sheet_url"] = f"/api/sprites/{self.id}/sheet?v={self.version}"
         d["thumb_url"] = f"/api/sprites/{self.id}/thumb?v={self.version}"
@@ -264,6 +314,7 @@ class Sprite:
         for r in regions:
             if not r.sheet:
                 r.sheet = sheets[0].id
+        _dedupe_ids(regions)
         if not regions and "regions" not in d:
             # Legacy uniform-grid sprite → one repeated region.
             fw = int(d.get("frame_w") or sheet_w)
@@ -277,11 +328,7 @@ class Sprite:
         for name, c in (d.get("clips") or {}).items():
             cn = clean_clip_name(name)
             if cn and isinstance(c, dict):
-                clips[cn] = Clip(
-                    frames=[int(i) for i in (c.get("frames") or [])],
-                    fps=float(c.get("fps", 6.0)),
-                    loop=bool(c.get("loop", True)),
-                )
+                clips[cn] = _clip_from(c)
         triggers = [_trigger_from(t) for t in d.get("triggers", None) or []] if "triggers" in d else default_triggers()
         triggers = [t for t in triggers if t is not None]
         anchor = str(d.get("anchor") or "bottom-center")
@@ -319,6 +366,47 @@ def _region_from(r: dict) -> Region:
         gap_x=max(0, int(r.get("gap_x", 0))), gap_y=max(0, int(r.get("gap_y", 0))),
         order="cols" if str(r.get("order", "rows")) == "cols" else "rows",
     )
+
+
+def _dedupe_ids(regions: list[Region]) -> None:
+    """Region ids identify frames across edits, so each must be unique."""
+    seen: set[str] = set()
+    for r in regions:
+        if r.id in seen:
+            r.id = _new_id()
+        seen.add(r.id)
+
+
+def _clip_from(c: dict) -> Clip:
+    frames = [int(i) for i in (c.get("frames") or []) if str(i).lstrip("-").isdigit()]
+    durations = [max(0, min(MAX_FRAME_MS, int(d or 0))) for d in (c.get("durations") or [])][: len(frames)]
+    return Clip(
+        frames=frames,
+        fps=max(0.5, min(60.0, float(c.get("fps", 6.0)))),
+        loop=bool(c.get("loop", True)),
+        durations=durations if any(durations) else [],
+        flip=bool(c.get("flip", False)),
+    )
+
+
+def _remap_clips(clips: dict[str, Clip], before: list[Region], after: list[Region]) -> None:
+    """Keep every clip on the same pictures when the regions change. Frames are
+    numbered across all regions, so adding, removing or resizing one renumbers
+    the rest; a frame is really "this tile of this region". Frames whose tile is
+    gone are dropped."""
+    def keys(regions: list[Region]) -> list[tuple]:
+        return [(r.id, *r.col_row(i)) for r in regions for i in range(r.count)]
+
+    old = keys(before)
+    new = {k: i for i, k in enumerate(keys(after))}
+    for c in clips.values():
+        kept = [
+            (new[old[f]], c.durations[i] if i < len(c.durations) else 0)
+            for i, f in enumerate(c.frames)
+            if 0 <= f < len(old) and old[f] in new
+        ]
+        c.frames = [f for f, _ in kept]
+        c.durations = [d for _, d in kept] if any(d for _, d in kept) else []
 
 
 def _trigger_from(t: dict) -> Trigger | None:
@@ -401,14 +489,17 @@ class SpriteStore:
     def _write_sheet(sprite_dir: Path, data: bytes, filename: str) -> Sheet:
         """Store an uploaded image as a new Sheet (validated, size captured)."""
         ext = Path(filename).suffix.lower().lstrip(".") or "png"
+        # Validate before touching the disk, so a bad upload leaves nothing behind.
+        with Image.open(io.BytesIO(data)) as img:
+            w, h = img.size
+            if max(w, h) > MAX_SHEET_SIDE or w * h > MAX_SHEET_PIXELS:
+                raise ValueError(f"the sheet is {w}×{h} px; the limit is {MAX_SHEET_SIDE} px a side "
+                                 f"and {MAX_SHEET_PIXELS // 1_000_000} million pixels")
+            img.verify()
         sid = _new_id()
         sprite_dir.mkdir(parents=True, exist_ok=True)
         f = sprite_dir / f"{sid}.{ext}"
         f.write_bytes(data)
-        with Image.open(f) as img:
-            img.verify()
-        with Image.open(f) as img:
-            w, h = img.size
         return Sheet(id=sid, name=(Path(filename).stem or "sheet")[:48], file=f.name, w=w, h=h)
 
     def add(self, data: bytes, filename: str, name: str | None = None) -> Sprite:
@@ -449,8 +540,9 @@ class SpriteStore:
         return sp, sheet
 
     def remove_sheet(self, sprite_id: str, sheet_id: str) -> Sprite | None:
-        """Drop a sheet plus the regions on it; clips are clamped to the frames
-        that remain. The last sheet can't be removed (delete the sprite instead)."""
+        """Drop a sheet plus the regions on it; clips lose the frames that were
+        on it and keep the rest. The last sheet can't be removed (delete the
+        sprite instead)."""
         with self._lock:
             sp = self._items.get(sprite_id)
             if not sp:
@@ -459,10 +551,9 @@ class SpriteStore:
             if sh is None or len(sp.sheets) <= 1:
                 return sp
             sp.sheets = [x for x in sp.sheets if x.id != sheet_id]
-            sp.regions = [r for r in sp.regions if r.sheet != sheet_id]
-            n = max(1, sp.frame_count)
-            for c in sp.clips.values():
-                c.frames = [max(0, min(n - 1, i)) for i in c.frames]
+            kept = [r for r in sp.regions if r.sheet != sheet_id]
+            _remap_clips(sp.clips, sp.regions, kept)
+            sp.regions = kept
             sp.version += 1
             self._save_locked()
         try:
@@ -473,8 +564,9 @@ class SpriteStore:
 
     def update(self, sprite_id: str, patch: dict) -> Sprite | None:
         """Apply an edit from the studio (name / regions / clips / triggers /
-        anchor / transparency). Clip frame indices are clamped to the frames the
-        regions yield so a removed region can't leave a clip pointing past the end."""
+        anchor / transparency). Clip frame indices refer to the regions in the
+        same patch; a patch that only changes the regions keeps every clip on the
+        same tiles. Indices past the end are clamped."""
         with self._lock:
             sp = self._items.get(sprite_id)
             if not sp:
@@ -494,8 +586,9 @@ class SpriteStore:
                 for sh in sp.sheets:
                     if names.get(sh.id):
                         sh.name = names[sh.id]
+            posted = None
             if isinstance(patch.get("regions"), list):
-                regs = []
+                posted = []
                 for r in patch["regions"]:
                     if not isinstance(r, dict):
                         continue
@@ -504,34 +597,30 @@ class SpriteStore:
                     if sh is None:
                         continue
                     reg.sheet = sh.id
-                    # Keep the region on its sheet.
-                    reg.x = max(0, min(sh.w - 1, reg.x))
-                    reg.y = max(0, min(sh.h - 1, reg.y))
-                    reg.w = max(1, min(sh.w - reg.x, reg.w))
-                    reg.h = max(1, min(sh.h - reg.y, reg.h))
-                    regs.append(reg)
-                sp.regions = regs
+                    posted.append(reg)
+                _dedupe_ids(posted)
+            numbering = sp.regions  # what the clips' frame numbers refer to right now
             if isinstance(patch.get("clips"), dict):
+                if posted is not None:
+                    numbering = posted
+                n = max(1, sum(r.count for r in numbering))
                 clips: dict[str, Clip] = {}
                 for name, c in patch["clips"].items():
                     cn = clean_clip_name(name)
                     if not cn or not isinstance(c, dict):
                         continue
-                    frames = [int(i) for i in (c.get("frames") or []) if str(i).lstrip("-").isdigit()]
-                    clips[cn] = Clip(
-                        frames=frames,
-                        fps=max(0.5, min(60.0, float(c.get("fps", 6.0)))),
-                        loop=bool(c.get("loop", True)),
-                    )
+                    clip = _clip_from(c)
+                    clip.frames = [max(0, min(n - 1, i)) for i in clip.frames]
+                    clips[cn] = clip
                 sp.clips = clips
+            if posted is not None:
+                fitted = [r.fitted(sh.w, sh.h) for r in posted if (sh := sp.sheet(r.sheet))]
+                _remap_clips(sp.clips, numbering, fitted)
+                sp.regions = fitted
             if isinstance(patch.get("triggers"), list):
                 sp.triggers = [t for t in (_trigger_from(x) for x in patch["triggers"]) if t is not None]
             if patch.get("idle_clip") is not None:
                 sp.idle_clip = clean_clip_name(str(patch["idle_clip"])) or "idle"
-            # Clamp every clip to the frames that exist now.
-            n = max(1, sp.frame_count)
-            for c in sp.clips.values():
-                c.frames = [max(0, min(n - 1, i)) for i in c.frames]
             sp.version += 1
             self._save_locked()
             return sp

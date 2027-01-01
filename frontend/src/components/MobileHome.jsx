@@ -3,6 +3,7 @@ import Icon from "./Icon.jsx";
 import RangeInput from "./RangeInput.jsx";
 import HeaderDropdown from "./HeaderDropdown.jsx";
 import MusicPanel from "./MusicPanel.jsx";
+import PanelButtons from "./PanelButtons.jsx";
 import { api } from "../api.js";
 
 // The product IS a lit LED panel, so the logo is one: a small tile with an amber
@@ -59,8 +60,8 @@ export default function MobileHome({ sc, status, dims, onToast, onChanged, goEdi
 
       <div className="card mhome-panel">
         <div className="mhome-onair">
-          <span className={`onair-dot ${enabled ? "live" : ""}`} aria-hidden="true" />
-          {enabled ? "On air" : "Off"}
+          <span className={`onair-dot ${enabled && !sc.asleep ? "live" : ""}`} aria-hidden="true" />
+          {sc.asleep ? "Asleep" : enabled ? "On air" : "Off"}
           <span className="muted small mhome-dims">{dims.cols}×{dims.rows}</span>
         </div>
         <div className="mhome-preview">
@@ -77,6 +78,9 @@ export default function MobileHome({ sc, status, dims, onToast, onChanged, goEdi
           <button className={enabled ? "" : "primary"} onClick={sc.toggle}>
             {enabled ? "Turn off" : "Show on panel"}
           </button>
+        </div>
+        <div className="mhome-actions">
+          <PanelButtons status={status} onChanged={onChanged} onToast={onToast} />
         </div>
       </div>
 

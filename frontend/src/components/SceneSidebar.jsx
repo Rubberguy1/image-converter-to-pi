@@ -1,7 +1,7 @@
 import React from "react";
 import Icon from "./Icon.jsx";
 
-function layerLabel(w, media, sprites) {
+export function layerLabel(w, media, sprites) {
   if (w.type === "image") {
     const m = (media || []).find((x) => x.id === w.config?.media_id);
     return m ? m.name : "image";

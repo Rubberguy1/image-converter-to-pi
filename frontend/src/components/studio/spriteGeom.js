@@ -1,8 +1,12 @@
-// Geometry + sheet helpers shared by the Sprite Studio (mirrors
-// backend/app/sprites/model.py so previews match the panel exactly).
+// Sprite geometry, timing and the studio's editable draft. Pure functions, no
+// DOM: they mirror backend/app/sprites/model.py, and testdata/sprite-golden.json
+// holds the cases both (and the native app) must agree on.
 
 export const newId = () =>
-  (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `r${Date.now()}`)
+  (typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.slice(-12) // no randomUUID on plain http
+  )
     .replace(/-/g, "")
     .slice(0, 8);
 
@@ -19,29 +23,36 @@ export const EVENT_LABELS = {
   value: "Value threshold",
   time: "Time of day",
 };
+const EVENT_RANK = { say: 0, notification: 1, track: 2, music: 3, value: 4, time: 5 };
+export const MAX_FRAME_MS = 60000;
 
 export const cleanClipName = (s) => String(s || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
 
-export const EVENT_RANK = { say: 0, notification: 1, track: 2, music: 3, value: 4, time: 5 };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const colsOf = (r) => Math.max(1, r.cols | 0);
+const rowsOf = (r) => Math.max(1, r.rows | 0);
+export const countOf = (r) => colsOf(r) * rowsOf(r);
 
-// The frames a region yields: [{x, y, w, h}], numbered by rows (left→right,
-// top→bottom) or by columns (top→bottom, left→right).
-export function regionCells(r) {
-  const out = [];
-  const cols = Math.max(1, r.cols | 0);
-  const rows = Math.max(1, r.rows | 0);
-  const cell = (col, row) => ({
-    x: r.x + col * (r.w + (r.gap_x | 0)),
-    y: r.y + row * (r.h + (r.gap_y | 0)),
-    w: r.w,
-    h: r.h,
-  });
-  if (r.order === "cols") {
-    for (let col = 0; col < cols; col++) for (let row = 0; row < rows; row++) out.push(cell(col, row));
-  } else {
-    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) out.push(cell(col, row));
-  }
-  return out;
+// The rectangle of the tile in column c, row r of a region.
+export function cellRect(reg, c, r) {
+  return {
+    x: reg.x + c * (reg.w + (reg.gap_x | 0)),
+    y: reg.y + r * (reg.h + (reg.gap_y | 0)),
+    w: reg.w,
+    h: reg.h,
+  };
+}
+
+// Tiles are numbered by rows (left→right, top→bottom) or by columns.
+export const tileNumber = (reg, c, r) => (reg.order === "cols" ? c * rowsOf(reg) + r : r * colsOf(reg) + c);
+function colRow(reg, i) {
+  if (reg.order === "cols") return [Math.floor(i / rowsOf(reg)), i % rowsOf(reg)];
+  return [i % colsOf(reg), Math.floor(i / colsOf(reg))];
+}
+
+// The frames a region yields: [{x, y, w, h}] in order.
+export function regionCells(reg) {
+  return Array.from({ length: countOf(reg) }, (_, i) => cellRect(reg, ...colRow(reg, i)));
 }
 
 // How many whole cells of w (+gap) fit from x to the sheet edge.
@@ -51,33 +62,74 @@ export function fitCount(start, cell, gap, total) {
 
 // Outer bounds of a repeated region on the sheet.
 export function regionBounds(r) {
-  const cols = Math.max(1, r.cols | 0);
-  const rows = Math.max(1, r.rows | 0);
-  return {
-    x: r.x,
-    y: r.y,
-    w: cols * r.w + (cols - 1) * (r.gap_x | 0),
-    h: rows * r.h + (rows - 1) * (r.gap_y | 0),
-  };
+  const last = cellRect(r, colsOf(r) - 1, rowsOf(r) - 1);
+  return { x: r.x, y: r.y, w: last.x + r.w - r.x, h: last.y + r.h - r.y };
 }
 
-// All frames across every region (and sheet), numbered in order:
-// [{x, y, w, h, sheet, region, index}].
-export function framesOf(regions) {
-  const out = [];
-  for (const r of regions || []) {
-    for (const c of regionCells(r)) out.push({ ...c, sheet: r.sheet || "", region: r.id, index: out.length });
+// A region kept on its sheet: the first tile lies on it and every repeat starts
+// on it. Returns the same object when nothing needs to change.
+export function fitRegion(r, sheetW, sheetH) {
+  const x = clamp(r.x | 0, 0, sheetW - 1);
+  const y = clamp(r.y | 0, 0, sheetH - 1);
+  const w = clamp(r.w | 0, 1, sheetW - x);
+  const h = clamp(r.h | 0, 1, sheetH - y);
+  const gap_x = clamp(r.gap_x | 0, 0, 1024);
+  const gap_y = clamp(r.gap_y | 0, 0, 1024);
+  const cols = clamp(r.cols | 0, 1, Math.min(256, Math.floor((sheetW - x - 1) / (w + gap_x)) + 1));
+  const rows = clamp(r.rows | 0, 1, Math.min(256, Math.floor((sheetH - y - 1) / (h + gap_y)) + 1));
+  const next = { x, y, w, h, gap_x, gap_y, cols, rows };
+  return Object.keys(next).every((k) => r[k] === next[k]) ? r : { ...r, ...next };
+}
+
+// Every frame of a sprite, numbered across its regions. Frames are looked up,
+// not listed: a tileset can have tens of thousands.
+//
+// A frame's *key* names its tile ("region:column:row"). Animations in a draft
+// hold keys, because numbers shift whenever an earlier region changes.
+export class FrameTable {
+  constructor(regions) {
+    this.regions = regions || [];
+    this.starts = [];
+    this.byId = new Map();
+    this.count = 0;
+    for (const r of this.regions) {
+      this.byId.set(r.id, this.starts.length);
+      this.starts.push(this.count);
+      this.count += countOf(r);
+    }
   }
-  return out;
-}
 
-// The widget box at scale 1 = the largest frame.
-export function boxOf(frames, fallback = { w: 16, h: 16 }) {
-  if (!frames || !frames.length) return fallback;
-  return {
-    w: Math.max(...frames.map((f) => f.w)),
-    h: Math.max(...frames.map((f) => f.h)),
-  };
+  at(i) {
+    if (!(i >= 0 && i < this.count)) return null;
+    let k = this.starts.length - 1;
+    while (this.starts[k] > i) k--;
+    const reg = this.regions[k];
+    const [c, r] = colRow(reg, i - this.starts[k]);
+    return { ...cellRect(reg, c, r), sheet: reg.sheet || "", region: reg.id, index: i, key: `${reg.id}:${c}:${r}` };
+  }
+
+  // The number of a frame key now, or -1 if that tile no longer exists.
+  indexOf(key) {
+    const b = key.lastIndexOf(":");
+    const a = key.lastIndexOf(":", b - 1);
+    const k = this.byId.get(key.slice(0, a));
+    if (k === undefined) return -1;
+    const reg = this.regions[k];
+    const c = Number(key.slice(a + 1, b));
+    const r = Number(key.slice(b + 1));
+    if (c >= colsOf(reg) || r >= rowsOf(reg)) return -1;
+    return this.starts[k] + tileNumber(reg, c, r);
+  }
+
+  get(key) {
+    return this.at(this.indexOf(key));
+  }
+
+  // The widget box at scale 1 = the largest frame.
+  box(fallback = { w: 16, h: 16 }) {
+    if (!this.regions.length) return fallback;
+    return this.regions.reduce((b, r) => ({ w: Math.max(b.w, r.w), h: Math.max(b.h, r.h) }), { w: 1, h: 1 });
+  }
 }
 
 export function anchorOffset(anchor, bw, bh, fw, fh) {
@@ -87,114 +139,131 @@ export function anchorOffset(anchor, bw, bh, fw, fh) {
   return { ox, oy };
 }
 
-// Apply the sprite's transparency rule client-side so previews match the
-// panel: "auto" keys the top-left pixel when the sheet has no alpha; a hex
-// colour keys that colour; "none" leaves it alone.
-// Transparency checker behind a sheet, drawn as one pattern fill clipped to the
-// visible view (tile-by-tile over a zoomed sheet was millions of fillRects).
-let checkerTile = null;
-export function fillChecker(ctx, x, y, w, h, viewW, viewH) {
-  const x0 = Math.max(0, x);
-  const y0 = Math.max(0, y);
-  const x1 = Math.min(viewW, x + w);
-  const y1 = Math.min(viewH, y + h);
-  if (x1 <= x0 || y1 <= y0) return;
-  if (!checkerTile) {
-    checkerTile = document.createElement("canvas");
-    checkerTile.width = checkerTile.height = 16;
-    const g = checkerTile.getContext("2d");
-    g.fillStyle = "#141824";
-    g.fillRect(0, 0, 16, 16);
-    g.fillStyle = "#1e2432";
-    g.fillRect(8, 0, 8, 8);
-    g.fillRect(0, 8, 8, 8);
-  }
-  ctx.fillStyle = ctx.createPattern(checkerTile, "repeat");
-  ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+// --- animation timing ---------------------------------------------------------
+// `ms` is the list of per-frame durations (0 = 1000 / fps), one per frame.
+const fpsOf = (fps) => Math.max(0.5, Number(fps) || 6);
+export const frameMs = (ms, i, fps) => (ms[i] > 0 ? ms[i] : 1000 / fpsOf(fps));
+export function frameStart(ms, i, fps) {
+  let t = 0;
+  for (let k = 0; k < i; k++) t += frameMs(ms, k, fps);
+  return t;
 }
 
-// Resize a canvas backing store only when it actually changes (assigning
-// width/height reallocates and clears it, even to the same value).
-export function sizeCanvas(cv, w, h) {
-  if (cv.width !== w) cv.width = w;
-  if (cv.height !== h) cv.height = h;
+// Which frame shows t ms after the start, and in how many ms that changes
+// (Infinity: never). A clip that doesn't loop holds its last frame.
+export function playAt(ms, fps, loop, t) {
+  const n = ms.length;
+  if (n <= 1) return { index: 0, next: Infinity };
+  if (!ms.some((d) => d > 0)) {
+    const f = fpsOf(fps);
+    const step = Math.floor((t / 1000) * f);
+    if (!loop && step >= n - 1) return { index: n - 1, next: Infinity };
+    return { index: step % n, next: ((step + 1) * 1000) / f - t };
+  }
+  if (loop) t %= frameStart(ms, n, fps);
+  for (let i = 0; i < n; i++) {
+    t -= frameMs(ms, i, fps);
+    if (t < 0) return { index: i, next: !loop && i === n - 1 ? Infinity : -t };
+  }
+  return { index: n - 1, next: Infinity };
 }
 
-export function keyedCanvas(img, transparent) {
-  const c = document.createElement("canvas");
-  c.width = img.naturalWidth;
-  c.height = img.naturalHeight;
-  const ctx = c.getContext("2d");
-  ctx.drawImage(img, 0, 0);
-  if (transparent === "none") return c;
-  let id;
-  try {
-    id = ctx.getImageData(0, 0, c.width, c.height);
-  } catch {
-    return c; // cross-origin without CORS → can't read pixels; show raw
-  }
-  const px = id.data;
+// --- transparency -------------------------------------------------------------
+// Apply the sprite's transparency rule to RGBA bytes in place, so previews match
+// the panel. "auto" keys the top-left colour when nothing is transparent yet; a
+// hex colour keys that colour; "none" leaves it alone.
+export function keyPixels(bytes, transparent) {
+  if (transparent === "none") return;
+  // One 32-bit read per pixel (0xAABBGGRR: every browser platform is little-endian).
+  const px = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2);
   let key;
   if (transparent === "auto") {
-    for (let i = 3; i < px.length; i += 4) if (px[i] < 255) return c; // has alpha already
-    key = [px[0], px[1], px[2]];
+    for (let i = 0; i < px.length; i++) if (px[i] >>> 24 < 255) return;
+    key = px[0] & 0xffffff;
   } else {
-    const h = String(transparent).replace("#", "");
-    key = [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-    if (key.some(Number.isNaN)) return c;
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(transparent);
+    if (!m) return;
+    key = parseInt(m[3] + m[2] + m[1], 16);
   }
-  for (let i = 0; i < px.length; i += 4) {
-    if (px[i] === key[0] && px[i + 1] === key[1] && px[i + 2] === key[2]) px[i + 3] = 0;
-  }
-  ctx.putImageData(id, 0, 0);
-  return c;
+  for (let i = 0; i < px.length; i++) if ((px[i] & 0xffffff) === key) px[i] = key;
 }
 
-// Build the studio's editable draft from a sprite as the API returns it.
+// --- the draft ----------------------------------------------------------------
+export const newClip = (name, frames = [], extra = {}) => ({
+  uid: newId(), name, frames, fps: 6, loop: true, flip: false, ...extra,
+});
+export const allFrames = (table) => Array.from({ length: table.count }, (_, i) => ({ k: table.at(i).key, ms: 0 }));
+
+// Build the studio's editable draft from a sprite as the API returns it. Clips
+// become a list with stable ids; their frames become {k: frame key, ms}.
 export function draftFrom(sp) {
+  const firstSheet = sp.sheets && sp.sheets[0] ? sp.sheets[0].id : "";
+  const regions = (sp.regions || []).map((r) => ({ ...r, sheet: r.sheet || firstSheet }));
+  const table = new FrameTable(regions);
   return {
     name: sp.name,
     transparent: sp.transparent || "auto",
     anchor: sp.anchor || "bottom-center",
     idle_clip: sp.idle_clip || "idle",
     sheets: (sp.sheets || []).map((s) => ({ id: s.id, name: s.name, w: s.w, h: s.h })),
-    regions: (sp.regions || []).map((r) => ({ ...r, sheet: r.sheet || (sp.sheets && sp.sheets[0] ? sp.sheets[0].id : "") })),
-    clips: Object.entries(sp.clips || {}).map(([name, c]) => ({
-      name,
-      frames: [...(c.frames || [])],
-      fps: c.fps ?? 6,
-      loop: c.loop !== false,
-    })),
+    regions,
+    clips: Object.entries(sp.clips || {}).map(([name, c]) =>
+      newClip(
+        name,
+        (c.frames || [])
+          .map((f, i) => ({ k: table.at(f)?.key, ms: (c.durations || [])[i] || 0 }))
+          .filter((f) => f.k),
+        { fps: c.fps ?? 6, loop: c.loop !== false, flip: Boolean(c.flip) }
+      )
+    ),
     triggers: (sp.triggers || []).map((t) => ({ ...t, params: { ...(t.params || {}) } })),
   };
 }
 
-// The PUT body for the draft.
+// The draft as the backend will store it: regions fitted to their sheets and
+// frames whose tile is gone removed. The same object if that changes nothing.
+export function normalizeDraft(d) {
+  let same = true;
+  const regions = d.regions.map((r) => {
+    const sh = d.sheets.find((s) => s.id === r.sheet) || d.sheets[0];
+    const f = sh ? fitRegion(r, sh.w, sh.h) : r;
+    same = same && f === r;
+    return f;
+  });
+  const table = new FrameTable(regions);
+  const clips = d.clips.map((c) => {
+    const frames = c.frames.filter((f) => table.indexOf(f.k) >= 0);
+    if (frames.length === c.frames.length) return c;
+    same = false;
+    return { ...c, frames };
+  });
+  return same ? d : { ...d, regions, clips };
+}
+
+// The PUT body for a (normalized) draft.
 export function patchFrom(draft) {
+  const table = new FrameTable(draft.regions);
   const clips = {};
   for (const c of draft.clips) {
     const name = cleanClipName(c.name);
     if (!name) continue;
-    clips[name] = { frames: c.frames, fps: Number(c.fps) || 6, loop: c.loop !== false };
+    clips[name] = {
+      frames: c.frames.map((f) => table.indexOf(f.k)),
+      fps: Number(c.fps) || 6,
+      loop: c.loop !== false,
+      flip: Boolean(c.flip),
+      durations: c.frames.some((f) => f.ms > 0) ? c.frames.map((f) => Math.round(f.ms || 0)) : [],
+    };
   }
   return {
     name: draft.name,
     transparent: draft.transparent,
     anchor: draft.anchor,
     idle_clip: draft.idle_clip,
-    sheets: (draft.sheets || []).map((s) => ({ id: s.id, name: s.name || "" })),
+    sheets: draft.sheets.map((s) => ({ id: s.id, name: s.name || "" })),
     regions: draft.regions.map((r) => ({
-      id: r.id,
-      sheet: r.sheet || "",
-      name: r.name || "",
-      x: r.x | 0,
-      y: r.y | 0,
-      w: Math.max(1, r.w | 0),
-      h: Math.max(1, r.h | 0),
-      cols: Math.max(1, r.cols | 0),
-      rows: Math.max(1, r.rows | 0),
-      gap_x: Math.max(0, r.gap_x | 0),
-      gap_y: Math.max(0, r.gap_y | 0),
+      id: r.id, sheet: r.sheet || "", name: r.name || "",
+      x: r.x, y: r.y, w: r.w, h: r.h, cols: r.cols, rows: r.rows, gap_x: r.gap_x, gap_y: r.gap_y,
       order: r.order === "cols" ? "cols" : "rows",
     })),
     clips,
@@ -203,4 +272,27 @@ export function patchFrom(draft) {
       .sort((a, b) => (EVENT_RANK[a.event] ?? 9) - (EVENT_RANK[b.event] ?? 9))
       .map((t) => ({ id: t.id, event: t.event, clip: t.clip || "", params: t.params || {} })),
   };
+}
+
+// Apply the slicer's result to a sheet.
+//   scope "region": change just that region; "sheet": replace all of the sheet's
+//   regions; "add": keep them and append another.
+// The result keeps the id of the region it replaces, so animations stay on the
+// same tiles of the new grid.
+export function applySlice(d, sheetId, region, scope, makeIdle) {
+  const onSheet = d.regions.filter((r) => r.sheet === sheetId);
+  const target = scope === "add" ? null : onSheet.find((r) => r.id === region.id) || onSheet[0] || null;
+  const reg = { ...region, sheet: sheetId, id: target ? target.id : newId() };
+  let regions;
+  if (!target) regions = [...d.regions, reg];
+  else {
+    regions = d.regions
+      .filter((r) => r.id === target.id || scope === "region" || r.sheet !== sheetId)
+      .map((r) => (r.id === target.id ? reg : r));
+  }
+  if (!makeIdle) return { draft: { ...d, regions }, region: reg };
+  const frames = allFrames(new FrameTable(regions));
+  const old = d.clips.find((c) => c.name === "idle");
+  const clips = old ? d.clips.map((c) => (c === old ? { ...c, frames } : c)) : [newClip("idle", frames), ...d.clips];
+  return { draft: { ...d, regions, clips, idle_clip: "idle" }, region: reg };
 }

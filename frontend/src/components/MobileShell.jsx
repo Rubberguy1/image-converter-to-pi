@@ -26,7 +26,7 @@ export default function MobileShell({
 }) {
   const [tab, setTab] = useState("home");
   const openStudio = (id) => {
-    setStudioId(id || null);
+    if (id) setStudioId(id);
     setTab("sprites");
   };
 
@@ -63,8 +63,7 @@ export default function MobileShell({
             <Gallery
               items={items}
               onAddImage={(item) => {
-                sc.addImage(item, dims.cols, dims.rows);
-                showToast(`Added "${item.name}" to the scene`);
+                if (sc.addImage(item, dims.cols, dims.rows)) showToast(`Added "${item.name}" to the scene`);
               }}
               onChanged={refreshMedia}
               onToast={showToast}
@@ -72,16 +71,14 @@ export default function MobileShell({
             <SpritesPanel
               sprites={sprites}
               onAddSprite={(sp) => {
-                sc.addSprite(sp, dims.cols, dims.rows);
-                showToast(`Added "${sp.name}" to the scene`);
+                if (sc.addSprite(sp, dims.cols, dims.rows)) showToast(`Added "${sp.name}" to the scene`);
               }}
               onOpenStudio={openStudio}
             />
             <WorldsPanel
               worlds={worlds}
               onAddWorld={(w) => {
-                sc.addWorld(w, dims.cols, dims.rows);
-                showToast(`Added "${w.name}" to the scene`);
+                if (sc.addWorld(w, dims.cols, dims.rows)) showToast(`Added "${w.name}" to the scene`);
               }}
               onOpenVillage={openVillage}
               onChanged={refreshWorlds}
@@ -95,7 +92,8 @@ export default function MobileShell({
             mobile
             sprites={sprites}
             onChanged={refreshSprites}
-            initialId={studioId}
+            selId={studioId}
+            onSelect={setStudioId}
             onToast={showToast}
           />
         )}

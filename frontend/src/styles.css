@@ -254,6 +254,20 @@ header {
   margin-top: 0;
 }
 
+/* Here the buttons may wrap to the left edge, where a menu wouldn't fit. */
+@media (max-width: 1100px) {
+  header {
+    position: relative;
+  }
+  .hdropdown {
+    position: static;
+  }
+  .hdropdown-menu {
+    top: calc(100% + 1px);
+    right: 1rem;
+  }
+}
+
 header h1 {
   font-size: var(--fs-xl);
   margin: 0;
@@ -415,6 +429,25 @@ body.resizing .resizer {
 }
 .status-right input[type="range"] {
   width: 120px;
+}
+.status-right button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.7rem;
+  white-space: nowrap;
+}
+/* One row needs about 1500px: below that the status gets a row of its own,
+   so the buttons at the end stay within reach. */
+@media (max-width: 1500px) {
+  header {
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+  .statusbar {
+    order: 3;
+    flex-basis: 100%;
+  }
 }
 .dot {
   width: 9px;
@@ -984,6 +1017,44 @@ button.danger { color: var(--danger); }
 .modal-actions {
   border-top: 1px solid var(--border);
   padding-top: 1rem;
+}
+.conflict-versions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.conflict-versions figure {
+  margin: 0;
+  min-width: 0;
+}
+.conflict-versions img,
+.conflict-versions .placeholder {
+  display: block;
+  width: 100%;
+  height: 180px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.conflict-versions figcaption {
+  margin-top: 0.4rem;
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.conflict-versions figcaption b {
+  color: var(--text);
+}
+.conflict-own {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 .modal .control input[type="number"] {
   width: 100%;
@@ -1790,6 +1861,9 @@ button.danger { color: var(--danger); }
     display: flex;
     flex-direction: column;
   }
+  .conflict-actions {
+    flex-direction: column-reverse;
+  }
   .modal-head {
     position: sticky;
     top: 0;
@@ -2396,6 +2470,7 @@ button:active:not(:disabled) {
 .studio-actions {
   margin-left: auto;
   display: flex;
+  align-items: center;
   gap: 0.4rem;
 }
 .studio-body {
@@ -2490,6 +2565,9 @@ button:active:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.unsaved {
+  color: var(--accent);
 }
 .sprite-row-name small {
   font-weight: 400;
@@ -2620,21 +2698,29 @@ button:active:not(:disabled) {
   display: grid;
   place-items: center;
 }
+.vtiles {
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+}
+.vtiles.wrap {
+  overflow: hidden auto;
+}
+.vtiles-inner {
+  position: relative;
+}
 .frame-strip {
-  display: flex;
-  gap: 0.3rem;
+  flex: none;
   padding: 0.5rem 0.8rem;
-  overflow-x: auto;
   border-top: 1px solid var(--border);
-  min-height: 62px;
-  align-items: center;
+  min-height: 74px;
 }
 .strip-frame {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.15rem;
-  padding: 0.25rem 0.3rem;
+  justify-content: space-between;
+  gap: 0.1rem;
+  padding: 0.2rem 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
@@ -2652,15 +2738,6 @@ button:active:not(:disabled) {
 }
 
 /* animations */
-.clip-player {
-  display: flex;
-  gap: 0.8rem;
-  align-items: flex-start;
-  padding: 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  background: var(--panel-2);
-}
 .clip-preview {
   flex: none;
   width: 128px;
@@ -2683,70 +2760,56 @@ button:active:not(:disabled) {
   min-width: 0;
 }
 .timeline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin-top: 0.6rem;
+  max-height: 252px;
   padding: 0.4rem;
   border: 1px dashed var(--border);
   border-radius: var(--r-md);
-  min-height: 52px;
+}
+.timeline.empty .field-hint {
+  margin: 0;
+}
+.timeline:focus-visible {
+  outline: none;
+  border-color: var(--accent);
 }
 .tl-frame {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0.2rem;
+  justify-content: space-between;
+  padding: 0.2rem 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
+  cursor: pointer;
+}
+.tl-frame.sel {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.tl-frame.sel .tl-idx {
+  color: var(--accent);
+}
+.tl-missing {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--danger);
+}
+.tl-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.4rem;
+}
+.tl-tools .inline-field {
+  margin: 0 0.4rem;
 }
 .tl-idx {
   font-size: var(--fs-xs);
   color: var(--muted);
-}
-.tl-actions {
-  display: none;
-  position: absolute;
-  top: -10px;
-  right: -6px;
-  gap: 1px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-}
-.tl-frame:hover .tl-actions,
-.tl-frame:focus-within .tl-actions {
-  display: inline-flex;
-}
-.tl-actions .icon-btn {
-  padding: 2px;
-}
-.clip-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin-top: 0.6rem;
-}
-.clip-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  gap: 0.4rem;
-  align-items: center;
-  padding: 0.3rem 0.45rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--panel-2);
-  cursor: pointer;
-}
-.clip-row.sel {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent) inset;
-}
-.clip-row:focus-visible {
-  outline: none;
-  border-color: var(--accent);
 }
 .clip-name-input {
   width: 100%;
@@ -2805,8 +2868,18 @@ button:active:not(:disabled) {
   border: none;
   overflow: visible;
 }
+.studio.mobile .studio-center,
+.studio.mobile .sheet-stage,
+.studio.mobile .sheet-wrap {
+  flex: none; /* or they shrink to nothing and the sheet covers the animations */
+}
 .studio.mobile .sheet-wrap {
   height: 46vh;
+}
+.studio.mobile .tl-tools .icon-btn {
+  width: 38px;
+  height: 38px;
+  min-height: 0;
 }
 .studio.mobile .sprite-rows {
   max-height: none;
@@ -2897,12 +2970,6 @@ button.wide {
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.6rem;
   align-items: start;
-}
-.anim-card-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  min-width: 0;
 }
 .anim-card-body {
   margin-top: 0.6rem;

@@ -1,4 +1,4 @@
-"""Sprite drawing: slice a sheet into RGBA frames (cached, integer-scaled) and
+"""Sprite drawing: cut RGBA frames from the sheets (cached, integer-scaled) and
 draw pixel speech bubbles next to a sprite.
 
 Everything here is pure Pillow and pixel-exact — sprites scale by whole
@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from .model import Sprite
 
@@ -25,14 +25,14 @@ MAX_SCALE = 16
 def _key_transparent(img: Image.Image, key: tuple[int, int, int]) -> Image.Image:
     """Return an RGBA copy with every pixel equal to `key` made transparent."""
     rgba = img.convert("RGBA")
-    px = rgba.load()
-    w, h = rgba.size
-    kr, kg, kb = key
-    for y in range(h):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if r == kr and g == kg and b == kb:
-                px[x, y] = (r, g, b, 0)
+    r, g, b, a = rgba.split()
+    # Whole-image Pillow ops: a per-pixel Python loop took seconds on a Pi.
+    hit = None
+    for band, k in zip((r, g, b), key):
+        same = band.point([255 if v == k else 0 for v in range(256)])
+        hit = same if hit is None else ImageChops.darker(hit, same)
+    a.paste(0, mask=hit)
+    rgba.putalpha(a)
     return rgba
 
 
@@ -44,14 +44,14 @@ def load_sheet(sp: Sprite, sheet_id: str | None = None) -> Image.Image:
     if path is None:
         raise FileNotFoundError(f"sprite {sp.id} has no sheets")
     with Image.open(path) as im:
-        im.load()
-        has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
         src = im.convert("RGBA")
     t = (sp.transparent or "auto").lower()
     if t == "none":
         return src
     if t == "auto":
-        if has_alpha:
+        # An RGBA file with nothing transparent in it has no useful alpha: key it,
+        # as the studio's preview does.
+        if src.getchannel("A").getextrema()[0] < 255:
             return src
         key = src.getpixel((0, 0))[:3]  # top-left pixel = background colour
         return _key_transparent(src, key)
@@ -76,52 +76,89 @@ def anchor_offset(anchor: str, box_w: int, box_h: int, fw: int, fh: int) -> tupl
     return ox, oy
 
 
+class FrameSet:
+    """A sprite's frames at one scale/flip. Frames are cut the first time they
+    are drawn: a scene uses a handful, and scaling every tile of a big sheet up
+    front could take more memory than the Pi has."""
+
+    MAX_CACHED_PIXELS = 4_000_000  # 16 MB of RGBA
+
+    def __init__(self, sp: Sprite, sheets: dict[str, Image.Image], scale: int, flip: bool) -> None:
+        self._sheets, self._scale, self._flip = sheets, scale, flip
+        # Snapshot what's needed: the store edits a Sprite in place.
+        self._snap = Sprite(id=sp.id, name=sp.name, sheets=list(sp.sheets), regions=list(sp.regions))
+        self._len = max(1, self._snap.frame_count)
+        self._lock = threading.Lock()
+        self._cache: dict[int, Image.Image] = {}
+        self._pixels = 0
+
+    def __len__(self) -> int:
+        return self._len
+
+    def __getitem__(self, i: int) -> Image.Image:
+        if not 0 <= i < self._len:
+            raise IndexError(i)  # also what ends a `for frame in frames` loop
+        with self._lock:
+            got = self._cache.get(i)
+            if got is not None:
+                return got
+            sid, box = self._snap.frame_at(i)
+            # Past the sheet's edge crop() pads with transparent pixels, so a tile
+            # that hangs over the edge keeps its size and place.
+            cell = self._sheets[sid].crop(box)
+            if self._flip:
+                cell = cell.transpose(Image.FLIP_LEFT_RIGHT)
+            if self._scale > 1:
+                cell = cell.resize((cell.width * self._scale, cell.height * self._scale), Image.NEAREST)
+            self._pixels += cell.width * cell.height
+            while self._cache and self._pixels > self.MAX_CACHED_PIXELS:
+                old = self._cache.pop(next(iter(self._cache)))
+                self._pixels -= old.width * old.height
+            self._cache[i] = cell
+            return cell
+
+
 class SpriteRenderer:
     """Frames of a sprite at a given scale/flip, cached by sprite version so an
     edit in the studio invalidates them automatically. Frames keep their own
     sizes (regions can differ); the runner places them by the sprite's anchor."""
 
+    MAX_SPRITES = 12
+
     def __init__(self, store) -> None:
         self._store = store
         self._lock = threading.Lock()
-        self._cache: dict[tuple, list[Image.Image]] = {}
+        # sprite id → (version, decoded sheets or None if they can't be read, {(scale, flip): FrameSet})
+        self._cache: dict[str, tuple[int, dict[str, Image.Image] | None, dict[tuple, FrameSet]]] = {}
 
-    def frames(self, sp: Sprite, scale: int, flip: bool) -> list[Image.Image] | None:
+    def frames(self, sp: Sprite, scale: int, flip: bool) -> FrameSet | None:
         scale = max(1, min(MAX_SCALE, int(scale)))
-        key = (sp.id, sp.version, scale, bool(flip))
+        key = (scale, bool(flip))
+        version = sp.version
         with self._lock:
-            got = self._cache.get(key)
-        if got is not None:
-            return got
-        sheets: dict[str, Image.Image] = {}
-        try:
-            for sh in sp.sheets:
-                sheets[sh.id] = load_sheet(sp, sh.id)
-        except Exception:
-            log.exception("sprite sheet load failed: %s", sp.id)
+            entry = self._cache.get(sp.id)
+        if entry is None or entry[0] != version:
+            sheets: dict[str, Image.Image] | None = {}
+            try:
+                for sh in sp.sheets:
+                    sheets[sh.id] = load_sheet(sp, sh.id)
+            except Exception:
+                # Remembered as None until the next edit, so an unreadable sheet
+                # isn't retried (and logged) on every tick.
+                log.exception("sprite sheet load failed: %s", sp.id)
+                sheets = None
+            entry = (version, sheets or None, {})
+            with self._lock:
+                self._cache.pop(sp.id, None)
+                while len(self._cache) >= self.MAX_SPRITES:
+                    self._cache.pop(next(iter(self._cache)))
+                self._cache[sp.id] = entry
+        _, sheets, sets = entry
+        if sheets is None:
             return None
-        if not sheets:
-            return None
-        out: list[Image.Image] = []
-        first_id = sp.sheets[0].id
-        boxes = sp.frame_boxes() or [(first_id, (0, 0, sp.sheets[0].w, sp.sheets[0].h))]
-        for sid, box in boxes:
-            sheet = sheets.get(sid) or sheets[first_id]
-            l, t, r, b = box
-            l, t = max(0, l), max(0, t)
-            r, b = min(sheet.width, max(l + 1, r)), min(sheet.height, max(t + 1, b))
-            cell = sheet.crop((l, t, r, b))
-            if flip:
-                cell = cell.transpose(Image.FLIP_LEFT_RIGHT)
-            if scale > 1:
-                cell = cell.resize((cell.width * scale, cell.height * scale), Image.NEAREST)
-            out.append(cell)
-        with self._lock:
-            # Bound the cache: a handful of (sprite, scale) combos is plenty.
-            if len(self._cache) > 24:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[key] = out
-        return out
+        if key not in sets:
+            sets[key] = FrameSet(sp, sheets, scale, bool(flip))
+        return sets[key]
 
 
 # ---- speech bubbles -----------------------------------------------------------
