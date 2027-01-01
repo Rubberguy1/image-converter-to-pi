@@ -29,8 +29,7 @@ list. Bold ones were checked twice.
 - 🟡 GIF caches are limited by count, not size, and can use up the Pi's memory
   (`scene/runner.py`, `imaging/processor.py`).
 - 🟡 Big renders run on the event loop and stall the panel for up to half a second.
-- 🟢 WLED mirror mode puts the panel to sleep for good when the music pauses
-  (`integrations/wled.py`); a paused Plex counts as playing (`music/plex.py`).
+- 🟢 A paused Plex counts as playing (`music/plex.py`).
 - 🟢 Switching music sync off can leave the art on the panel (`music/poller.py`).
 - 🟢 The music source, WLED on/off and brightness are forgotten on restart
   (`settings_store.py`).
