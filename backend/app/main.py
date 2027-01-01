@@ -19,13 +19,12 @@ if sys.platform == "win32":
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from starlette.responses import FileResponse
 
 from . import settings_store
 from .api import router as api_router
 from .config import FRONTEND_DIST, serve_frontend, settings
 from .display import Player
+from .frontend import mount_frontend
 from .integrations import DiscordBridge, GameServerMonitor, WledSync
 from .library import LibraryStore
 from .matrix import create_matrix
@@ -120,22 +119,7 @@ async def healthz():
 # the Vite server instead, so this block is skipped when dist/ is absent — or
 # when the .backend-only marker is set (UI hosted elsewhere).
 if serve_frontend():
-    index_file = FRONTEND_DIST / "index.html"
-
-    app.mount(
-        "/assets",
-        StaticFiles(directory=FRONTEND_DIST / "assets"),
-        name="assets",
-    )
-
-    @app.get("/{full_path:path}")
-    async def spa(full_path: str):
-        # Serve real files if present, otherwise fall back to index.html so
-        # client-side routing works.
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(index_file)
+    mount_frontend(app, FRONTEND_DIST)
 else:
     @app.get("/")
     async def dev_root():

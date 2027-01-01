@@ -32,7 +32,26 @@ The emulator renders a virtual panel in your browser (default `http://localhost:
 - `backend/app/music/` — now-playing providers (Plex, VLC, Last.fm) + poller
 - `backend/app/integrations/` — WLED power sync (and future integrations)
 - `backend/app/api/` — FastAPI routes
+- `backend/app/sprites/` — sprites (see [docs/SPRITES.md](docs/SPRITES.md))
 - `frontend/src/` — React UI
+- `native/` — the Sprite Studio as a desktop app (Rust, see [native/README.md](native/README.md))
+- `testdata/` — cases the backend, web app and desktop app all have to agree on
+
+## Tests
+
+GitHub Actions runs these on every push:
+
+```bash
+cd backend && pip install -r requirements-dev.txt && python -m pytest
+```
+
+```bash
+cd frontend && npm test && npm run build
+```
+
+```bash
+cd native && cargo test
+```
 
 ## Guidelines
 

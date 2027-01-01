@@ -5,12 +5,13 @@ the panel knows about: it idles, dances while music plays, announces a new
 track, "talks" a notification in a speech bubble, and says whatever an external
 service asks it to. Sprites are authored in the **Sprite Studio** (its own
 section of the app) from an existing sprite sheet, then placed in scenes from
-the scene editor's **Sprites** tab.
+the scene editor's **Sprites** tab. There is also a
+[desktop version of the Studio](../native/README.md) for Linux and Windows.
 
 ```
                      Sprite Studio                                   Scene editor
  sheet (PNG) ──▶ regions (crops, repeated) ──▶ frames 0..n
-                 animations = ordered frames + fps + loop            sprite widget:
+                 animations = ordered frames + fps, hold, loop, flip sprite widget:
                  triggers   = event → animation (priority list)  ──▶   sprite_id, scale, flip,
                  anchor, transparency                                   speech bubble options
                                                                          │
@@ -21,10 +22,10 @@ the scene editor's **Sprites** tab.
 
 | Term | Meaning |
 |------|---------|
-| **Sheet** | An uploaded image. A sprite can hold **several sheets** (e.g. a walk sheet and an attack sheet); each is sliced on its own, and frames from every sheet share one numbering so an animation can mix them. Add sheets from the Sheets list in the Studio (`POST /api/sprites/{id}/sheets`); removing one drops its regions and re-points clips. |
+| **Sheet** | An uploaded image. A sprite can hold **several sheets** (e.g. a walk sheet and an attack sheet); each is sliced on its own, and frames from every sheet share one numbering so an animation can mix them. Add sheets from the Sheets list in the Studio (`POST /api/sprites/{id}/sheets`); removing one drops its regions and the frames on it. PNG, GIF, WebP or BMP, up to 25 MB, 8192 px a side and 16 megapixels. |
 | **Region** | A crop rectangle on one sheet (`sheet, x, y, w, h`), optionally **repeated** `cols × rows` with gaps to yield many frames of that size. A sheet can have several regions (e.g. a 16×16 walk row and a 32×32 attack row). |
-| **Frame** | One cell, numbered in region order, row-major within a region. Frames can differ in size across regions. |
-| **Animation (clip)** | A named, ordered list of frame indices + `fps` + `loop`. Repeat a frame to hold it. Names are `[A-Za-z0-9_-]`. Presets: `idle`, `talk`, `dance`, `wave`, `sleep`, `happy`, `sad`. |
+| **Frame** | One tile, numbered in region order, by rows or by columns within a region. Frames can differ in size across regions. In the Studio an animation remembers its *tiles*, not their numbers, so adding, moving or re-slicing regions doesn't change what it shows; numbers are only worked out for saving. |
+| **Animation (clip)** | A named, ordered list of frame indices + `fps` + `loop`, and optionally `durations` (ms per frame; 0 = `1000 / fps`) and `flip` (mirrored left to right; a flipped widget flips it back). Names are `[A-Za-z0-9_-]`. Presets: `idle`, `talk`, `dance`, `wave`, `sleep`, `happy`, `sad`. |
 | **Trigger** | A rule `event → animation`, set **per placed sprite** in the scene editor (`config.triggers` + `config.idle_clip`), so the same sprite can behave differently in different scenes. Checked by event priority (say › notification › track › music › value › time); the first event that is happening wins, otherwise the idle animation plays. A sprite's own `triggers`/`idle_clip` remain only as defaults for scenes saved before this. |
 | **Anchor** | Where a smaller frame sits inside the widget box (the largest frame): `bottom-center` keeps feet planted, `top-left` pins the corner, etc. |
 | **Transparency** | `auto` (use alpha if the PNG has it, else key the top-left pixel colour), `none`, or a hex colour to key. |
@@ -47,17 +48,24 @@ animation, `say` → the notification animation) or keeps idling.
 
 ## The Studio
 
-- **Left:** sprite list + upload; sheet settings (name, transparency, anchor);
-  the selected region's crop / repeat / gap fields with *Fill row* / *Fill down*.
+- **Left:** sprite list + upload; settings (name, transparency, anchor); the sheets,
+  each with **Slice** (grid by origin, tile size, count and padding, with a live
+  preview); the selected region's fields. An Aseprite sheet can bring its exported
+  JSON along: drop both files together, or use *Import its JSON*. Frame tags become
+  animations with their timings and directions (Array and Hash formats; export
+  without *Trim*).
 - **Center:** the sheet, zoomable (wheel) and pannable (middle-drag or
   Space+drag). Two tools: **Regions** (drag on empty sheet to crop; drag a
   region to move it; corner handles resize the cell size; arrows nudge; Delete
   removes) and **Frames** (click frames in play order to append them to the
   selected animation). Below the sheet, a strip of every frame — click to add.
-- **Right:** **Animations** (player with scrub, fps, loop; a timeline where
-  frames can be reordered/removed; reverse, ping-pong, all-frames helpers).
+- **Right:** **Animations** (player with scrub, fps, loop, flip; a timeline where
+  frames can be moved, copied, held for a number of ms and removed; reverse,
+  ping-pong, all-frames helpers).
   Triggers are not set here — they belong to the placed sprite in the scene.
-- **Save** (Ctrl+S) writes the sprite; **Revert** discards. `R`/`F` switch tools.
+- **Save** (Ctrl+S) writes the sprite; **Revert** discards. Undo is Ctrl+Z, redo
+  Ctrl+Shift+Z or Ctrl+Y. Unsaved edits survive switching to another sprite or
+  section, but not reloading the page (it asks first). `R`/`F` switch tools.
 
 ## Where things live
 
@@ -68,10 +76,18 @@ Backend (`backend/app/`):
 - `notifications.py` — `current()` + `set_banner_suppressed()`: while a visible sprite presents notifications the banner overlay is skipped; queue/timing still run there.
 - `api/routes.py` — `/api/sprites*` and `/api/sprite/say`.
 
-Frontend (`frontend/src/`):
-- `components/studio/SpriteStudio.jsx` — the section (desktop three-pane; mobile stacked under the **Sprites** tab).
-- `components/studio/SheetCanvas.jsx` — the zoom/pan canvas with region editing and frame picking.
-- `components/studio/AnimationsPanel.jsx`, `TriggersPanel.jsx`, `FrameThumb.jsx`, `spriteGeom.js` (geometry shared with the backend's model).
+Frontend (`frontend/src/`), in `components/studio/`:
+- `SpriteStudio.jsx` — the section (desktop three-pane; mobile stacked under the **Sprites** tab); `actions.js` — everything its controls do.
+- `draftStore.js` — unsaved edits and undo per sprite; `sheetCache.js` — decoded and keyed sheets; `ticker.js` — one timer for all previews, awake only when a frame is due.
+- `SheetCanvas.jsx`, `useCanvasView.js` — the zoom/pan canvas with region editing and frame picking; `SliceDialog.jsx` — the slicer.
+- `AnimationsPanel.jsx`, `ClipPlayer.jsx`, `Timeline.jsx`, `FrameStrip.jsx`, `VirtualTiles.jsx` (draws only the tiles on screen).
+- `spriteGeom.js` — the rules shared with the backend; `aseprite.js` — the importer.
+
+The rules (frame numbers, timing, keying, slicing) exist three times: in `sprites/`,
+`spriteGeom.js` and the desktop app's `native/core`. `testdata/sprite-golden.json` holds
+them together; each side's tests check it.
+
+Elsewhere:
 - `components/SpritesPanel.jsx` — the scene editor's picker (place / open in Studio).
 - `components/SceneControls.jsx` — the sprite widget's config: sheet, scale, flip, speech bubble, a read-only trigger summary with *Edit in Sprite Studio*, and a "Say it" tester.
 - `components/SceneCanvas.jsx` — corner-resize snaps sprites to whole scales of the box; context menu gets Flip / Speech bubble.
@@ -138,7 +154,7 @@ placeholder so the layout still previews.
 {
   "id": "…", "name": "Buddy", "sheet_w": 64, "sheet_h": 32,
   "regions": [{ "id": "a1", "name": "frames", "x": 0, "y": 0, "w": 16, "h": 16, "cols": 4, "rows": 2, "gap_x": 0, "gap_y": 0 }],
-  "clips": { "idle": { "frames": [0, 0, 0, 1], "fps": 4, "loop": true }, "talk": { "frames": [4, 5], "fps": 8, "loop": true } },
+  "clips": { "idle": { "frames": [0, 0, 0, 1], "fps": 4, "loop": true }, "talk": { "frames": [4, 5], "fps": 8, "loop": true, "durations": [0, 250], "flip": true } },
   "triggers": [
     { "id": "t1", "event": "say", "clip": "talk", "params": {} },
     { "id": "t2", "event": "notification", "clip": "talk", "params": {} },
@@ -155,7 +171,7 @@ placeholder so the layout still previews.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/sprites` | `{sprites, presets, events, anchors}` |
+| GET | `/api/sprites` | `{sprites, presets, events, anchors}`. Sprites here leave out `frames` (`frame_count` stays): a tileset has tens of thousands |
 | POST | `/api/sprites` (multipart `file`, optional `name`) | Upload a sheet; a first region is guessed; `idle` = all frames |
 | GET / PUT / DELETE | `/api/sprites/{id}` | Read / edit (`name, transparent, anchor, idle_clip, regions, clips, triggers`) / delete |
 | GET | `/api/sprites/{id}/sheets/{sheet_id}?v=` | One sheet's image (cacheable; `v` = version). `/sheet` = the first sheet |
@@ -175,9 +191,9 @@ curl -X POST http://raspberrypi.local:8000/api/sprite/say \
 1. Walk the sprite's triggers top to bottom; the first whose event is happening
    wins (see the table above). An active *say* wins even without a say trigger.
 2. Otherwise the idle animation.
-3. Switching animation restarts it at frame 0. Frame index =
-   `floor(elapsed × fps) mod n` for looping clips; non-looping clips hold their
-   last frame. The compositor's adaptive tick picks up `1000 / fps`.
+3. Switching animation restarts it at frame 0. Each frame stays up for its own
+   duration, or `1000 / fps`; looping clips start over, others hold their last
+   frame. The compositor's adaptive tick follows.
 4. Bubbles are **typewritten** at `cps` characters per second; the talking
    animation plays only while characters are still arriving, then the sprite
    returns to music/idle while the finished bubble lingers for `hold` seconds.
@@ -200,8 +216,4 @@ curl -X POST http://raspberrypi.local:8000/api/sprite/say \
 ## Roadmap / ideas
 
 - **Worlds** (tilemaps sprites walk around on as NPCs, with a camera): milestone 1 is in — see [WORLDS.md](WORLDS.md). NPC brains are next.
-- Aseprite JSON import (frame tags → animations, per-frame durations).
-- Per-frame durations and per-animation flip.
-- More events: game-server online/offline, weather, WLED state.
-- Random idle variations (blink, look around) with weighted picks.
-- Sprite-to-sprite conversations when a scene has two characters.
+- The rest is in [ROADMAP.md](ROADMAP.md#sprites).

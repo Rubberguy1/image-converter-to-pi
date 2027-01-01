@@ -1,0 +1,70 @@
+{
+  "_": "Expected results shared by the three sprite implementations: backend/app/sprites (Python), frontend/src/components/studio (JS) and native/core (Rust). Each has a test that runs every case here, so a change to one that isn't made to the others fails. Times are ms, rects are [x, y, w, h].",
+  "cells": [
+    { "region": { "x": 1, "y": 2, "w": 16, "h": 8, "cols": 3, "rows": 2, "gap_x": 1, "gap_y": 2, "order": "rows" },
+      "rects": [[1,2,16,8],[18,2,16,8],[35,2,16,8],[1,12,16,8],[18,12,16,8],[35,12,16,8]] },
+    { "region": { "x": 0, "y": 0, "w": 4, "h": 5, "cols": 2, "rows": 3, "gap_x": 0, "gap_y": 0, "order": "cols" },
+      "rects": [[0,0,4,5],[0,5,4,5],[0,10,4,5],[4,0,4,5],[4,5,4,5],[4,10,4,5]] }
+  ],
+  "fitted": [
+    { "why": "already fits", "sheet": [64, 32], "region": [0, 0, 16, 16, 4, 2, 0, 0], "want": [0, 0, 16, 16, 4, 2, 0, 0] },
+    { "why": "repeats past the right edge are dropped", "sheet": [64, 16], "region": [0, 0, 16, 16, 6, 1, 0, 0], "want": [0, 0, 16, 16, 4, 1, 0, 0] },
+    { "why": "a tile that starts on the sheet may hang over it", "sheet": [40, 16], "region": [0, 0, 16, 16, 9, 1, 0, 0], "want": [0, 0, 16, 16, 3, 1, 0, 0] },
+    { "why": "gaps count", "sheet": [35, 35], "region": [1, 1, 8, 8, 9, 9, 2, 3], "want": [1, 1, 8, 8, 4, 4, 2, 3] },
+    { "why": "origin outside, tile larger than the sheet", "sheet": [10, 10], "region": [50, 2, 99, 99, 1, 1, 0, 0], "want": [9, 2, 1, 8, 1, 1, 0, 0] }
+  ],
+  "anchor": [
+    { "anchor": "bottom-center", "box": [32, 32], "frame": [15, 20], "want": [8, 12] },
+    { "anchor": "top-left", "box": [32, 32], "frame": [16, 16], "want": [0, 0] },
+    { "anchor": "top-right", "box": [32, 32], "frame": [16, 16], "want": [16, 0] },
+    { "anchor": "center", "box": [9, 9], "frame": [4, 4], "want": [2, 2] },
+    { "anchor": "bottom-right", "box": [20, 10], "frame": [5, 5], "want": [15, 5] },
+    { "anchor": "center", "box": [4, 4], "frame": [9, 9], "want": [-3, -3] }
+  ],
+  "timing": [
+    { "why": "fps, looping", "frames": 4, "fps": 10, "loop": true, "durations": [], "at": [[0,0],[99,0],[100,1],[399,3],[400,0],[1250,0]] },
+    { "why": "fps, holds the last frame", "frames": 3, "fps": 10, "loop": false, "durations": [], "at": [[0,0],[250,2],[9999,2]] },
+    { "why": "own durations, looping (period 600)", "frames": 3, "fps": 10, "loop": true, "durations": [100, 400, 100], "at": [[0,0],[99,0],[100,1],[499,1],[500,2],[599,2],[600,0],[1100,2]] },
+    { "why": "0 means the clip's fps", "frames": 3, "fps": 10, "loop": true, "durations": [0, 300], "at": [[99,0],[100,1],[399,1],[400,2],[500,0]] },
+    { "why": "own durations, holds", "frames": 2, "fps": 10, "loop": false, "durations": [50, 50], "at": [[49,0],[50,1],[5000,1]] },
+    { "why": "single frame", "frames": 1, "fps": 10, "loop": true, "durations": [], "at": [[0,0],[5000,0]] }
+  ],
+  "key": [
+    { "why": "auto keeps real alpha", "transparent": "auto", "in": ["ff00ffff","ff00ff00","010203ff"], "want": ["ff00ffff","ff00ff00","010203ff"] },
+    { "why": "auto keys the top-left colour when nothing is transparent", "transparent": "auto", "in": ["ff00ffff","010203ff","ff00ffff"], "want": ["ff00ff00","010203ff","ff00ff00"] },
+    { "why": "none", "transparent": "none", "in": ["ff00ffff","010203ff"], "want": ["ff00ffff","010203ff"] },
+    { "why": "a chosen colour, exact match only", "transparent": "#010203", "in": ["ff00ffff","010203ff","010204ff"], "want": ["ff00ffff","01020300","010204ff"] }
+  ],
+  "aseprite": [
+    { "why": "array export: grid with a short last row, tags in every direction, one duration per tag",
+      "json": { "frames": [
+          { "filename": "a 0", "frame": { "x": 0, "y": 0, "w": 8, "h": 8 }, "duration": 100 },
+          { "filename": "a 1", "frame": { "x": 8, "y": 0, "w": 8, "h": 8 }, "duration": 100 },
+          { "filename": "a 2", "frame": { "x": 16, "y": 0, "w": 8, "h": 8 }, "duration": 200 },
+          { "filename": "a 3", "frame": { "x": 0, "y": 8, "w": 8, "h": 8 }, "duration": 100 },
+          { "filename": "a 4", "frame": { "x": 8, "y": 8, "w": 8, "h": 8 }, "duration": 300 } ],
+        "meta": { "image": "a.png", "size": { "w": 24, "h": 16 }, "frameTags": [
+          { "name": "Walk Down", "from": 0, "to": 1, "direction": "forward" },
+          { "name": "back", "from": 1, "to": 3, "direction": "reverse" },
+          { "name": "pp", "from": 0, "to": 2, "direction": "pingpong" },
+          { "name": "ppr", "from": 0, "to": 2, "direction": "pingpong_reverse" },
+          { "name": "pp", "from": 4, "to": 4, "direction": "pingpong" } ] } },
+      "regions": [[0, 0, 8, 8, 3, 1, 0, 0], [0, 8, 8, 8, 2, 1, 0, 0]],
+      "clips": [
+        { "name": "Walk_Down", "frames": [0, 1], "fps": 10, "durations": [] },
+        { "name": "back", "frames": [3, 2, 1], "fps": 10, "durations": [0, 200, 0] },
+        { "name": "pp", "frames": [0, 1, 2, 1], "fps": 10, "durations": [0, 0, 200, 0] },
+        { "name": "ppr", "frames": [2, 1, 0, 1], "fps": 10, "durations": [200, 0, 0, 0] },
+        { "name": "pp-2", "frames": [4], "fps": 3.3333333333333335, "durations": [] } ] },
+    { "why": "hash export: padding, merged duplicates, no tags",
+      "json": { "frames": {
+          "b 0.ase": { "frame": { "x": 1, "y": 1, "w": 4, "h": 4 }, "duration": 50 },
+          "b 1.ase": { "frame": { "x": 6, "y": 1, "w": 4, "h": 4 }, "duration": 50 },
+          "b 2.ase": { "frame": { "x": 1, "y": 1, "w": 4, "h": 4 }, "duration": 50 },
+          "b 3.ase": { "frame": { "x": 1, "y": 6, "w": 4, "h": 4 }, "duration": 50 },
+          "b 4.ase": { "frame": { "x": 6, "y": 6, "w": 4, "h": 4 }, "duration": 50 } },
+        "meta": { "image": "b.png", "size": { "w": 11, "h": 11 } } },
+      "regions": [[1, 1, 4, 4, 2, 2, 1, 1]],
+      "clips": [ { "name": "idle", "frames": [0, 1, 0, 2, 3], "fps": 20, "durations": [] } ] }
+  ]
+}

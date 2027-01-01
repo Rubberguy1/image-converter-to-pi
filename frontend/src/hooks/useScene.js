@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api.js";
+import { SceneSync } from "./sceneSync.js";
 
 // Widgets whose content changes over time (independently of edits), so the
 // preview must re-render on a timer, not just when the scene object changes.
@@ -136,125 +137,74 @@ export function seedTriggers(sprite) {
 }
 
 // Shared scene state so the canvas (center) and controls (left pane) stay in sync.
-export function useScene(onToast, onChanged, media = []) {
-  const [scene, setScene] = useState(DEFAULT_SCENE);
+// `status` is the Pi's last /api/status: it says when its scene has to be fetched.
+export function useScene(onToast, onChanged, media = [], status = null) {
+  const [sync] = useState(() => new SceneSync(api, { empty: DEFAULT_SCENE, prepare: withBoxes }));
+  const { scene, ...state } = useSyncExternalStore(sync.subscribe, sync.get);
+  const { loaded } = state;
+  const [loadError, setLoadError] = useState("");
   const [selId, setSelId] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [saved, setSaved] = useState([]);
   const [musicPreview, setMusicPreview] = useState(false); // editor: force the music-mode view
   const musicPreviewRef = useRef(false);
   musicPreviewRef.current = musicPreview;
-  const [dirty, setDirty] = useState(false); // edits not yet saved to the Pi
-  const savedRef = useRef(scene);             // the scene as last saved/loaded
   const timer = useRef(null);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
-
-  // A save/load is the clean baseline; edits after it make the scene dirty.
-  const markSaved = () => {
-    savedRef.current = sceneRef.current;
-    setDirty(false);
-  };
-  useEffect(() => {
-    setDirty(scene !== savedRef.current);
-  }, [scene]);
-
-  // --- undo / redo history ---
-  // Rapid edits (a drag, typing) coalesce into ONE step: we record the previous
-  // scene into `past` only after edits settle (debounced), so undo reverts a
-  // whole gesture, not every pixel.
-  const past = useRef([]);
-  const future = useRef([]);
-  const lastCommitted = useRef(scene);
-  const applying = useRef(false); // true = the next setScene is an undo/redo/load, don't record it
-  const histTimer = useRef(null);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
-  const syncFlags = () => {
-    setCanUndo(past.current.length > 0);
-    setCanRedo(future.current.length > 0);
-  };
-  const resetHistory = (s) => {
-    past.current = [];
-    future.current = [];
-    lastCommitted.current = s;
-    applying.current = true;
-    syncFlags();
-  };
-  // Commit any pending (debounced) edit as one history step right now.
-  const flushHistory = () => {
-    if (histTimer.current) {
-      clearTimeout(histTimer.current);
-      histTimer.current = null;
-    }
-    if (sceneRef.current !== lastCommitted.current) {
-      past.current.push(lastCommitted.current);
-      if (past.current.length > 60) past.current.shift();
-      future.current = [];
-      lastCommitted.current = sceneRef.current;
-    }
-  };
-  const undo = useCallback(() => {
-    flushHistory();
-    if (!past.current.length) {
-      syncFlags();
-      return;
-    }
-    const prev = past.current.pop();
-    future.current.push(lastCommitted.current);
-    applying.current = true;
-    lastCommitted.current = prev;
-    setScene(prev);
-    setSelId(null);
-    syncFlags();
-  }, []);
-  const redo = useCallback(() => {
-    if (!future.current.length) return;
-    const next = future.current.pop();
-    past.current.push(lastCommitted.current);
-    applying.current = true;
-    lastCommitted.current = next;
-    setScene(next);
-    setSelId(null);
-    syncFlags();
-  }, []);
 
   const refreshSaved = () =>
     api.listScenes().then((r) => setSaved(r.scenes || [])).catch(() => {});
 
   useEffect(() => {
-    api.getScene()
-      .then((r) => {
-        if (r.scene) {
-          const s = withBoxes(r.scene);
-          resetHistory(s);
-          setScene(s);
-          savedRef.current = s;
-          setDirty(false);
-        }
-      })
-      .catch(() => {});
-    refreshSaved();
+    if (!status) return;
+    sync.see(status.scene).then(
+      (what) => {
+        setLoadError("");
+        if (!what) return;
+        const { widgets } = sync.get().scene;
+        setSelId((id) => (widgets.some((w) => w.id === id) ? id : null));
+        refreshSaved();
+        if (what === "updated") onToast("Scene updated: it was changed on another device");
+      },
+      (e) => setLoadError(e.message) // the next status tries again
+    );
+  }, [status]);
+
+  // An edit of the scene, as one undo step. Edits with the same tag in quick
+  // succession (a drag, typing) are one step too.
+  const edit = (fn, tag) => {
+    const ok = sync.edit(fn, tag);
+    if (!ok) onToast("The scene hasn't loaded from the Pi yet", true);
+    return ok;
+  };
+  const editWidget = (id, fn, tag = `widget ${id}`) =>
+    edit((s) => ({ ...s, widgets: s.widgets.map((w) => (w.id === id ? fn(w) : w)) }), tag);
+  // Adds on top of the others, or underneath them.
+  const place = (w, under = false) => {
+    if (!edit((s) => ({ ...s, widgets: under ? [w, ...s.widgets] : [...s.widgets, w] }))) return false;
+    setSelId(w.id);
+    return true;
+  };
+  const undo = useCallback(() => {
+    sync.undo();
+    setSelId(null);
+  }, []);
+  const redo = useCallback(() => {
+    sync.redo();
+    setSelId(null);
   }, []);
 
-  // Record edits into history, coalescing rapid changes into a single undo step.
-  useEffect(() => {
-    if (applying.current) {
-      applying.current = false;
-      return;
-    }
-    if (histTimer.current) clearTimeout(histTimer.current);
-    histTimer.current = setTimeout(() => {
-      if (sceneRef.current !== lastCommitted.current) {
-        past.current.push(lastCommitted.current);
-        if (past.current.length > 60) past.current.shift();
-        future.current = [];
-        lastCommitted.current = sceneRef.current;
-        syncFlags();
-      }
-    }, 450);
-    return () => clearTimeout(histTimer.current);
-  }, [scene]);
+  // Something that changes the Pi; `done` is said once it has worked.
+  const write = (fn, done) =>
+    sync
+      .write(async () => {
+        await fn();
+        onToast(done);
+        onChanged && onChanged();
+      })
+      .then((ran) => ran || onToast("Still waiting for the Pi…"))
+      .catch((e) => onToast(`Error: ${e.message}`, true));
 
   const fetchPreview = useCallback(async () => {
     try {
@@ -270,10 +220,10 @@ export function useScene(onToast, onChanged, media = []) {
 
   // Debounced server-rendered preview whenever the scene is edited.
   useEffect(() => {
-    if (timer.current) clearTimeout(timer.current);
+    if (!loaded) return undefined;
     timer.current = setTimeout(fetchPreview, 250);
     return () => clearTimeout(timer.current);
-  }, [scene, musicPreview, fetchPreview]);
+  }, [scene, loaded, musicPreview, fetchPreview]);
 
   // When the scene contains animated media (a GIF, or a spinning disc), the
   // preview is an animated GIF that plays itself — polling would restart it every
@@ -293,36 +243,24 @@ export function useScene(onToast, onChanged, media = []) {
 
   return {
     scene,
+    ...state, // loaded, dirty, changed, canUndo, canRedo, conflict
+    loadError,
+    asleep: status?.now_showing.source === "off",
     selId,
     setSelId,
     previewUrl,
     saved,
-    saveAs: async (name) => {
-      try {
-        await api.saveScene(scene); // persist current as active first
+    saveAs: (name) =>
+      write(async () => {
+        await sync.push(); // a preset is a copy of the active scene
         await api.saveNamedScene(name);
         await refreshSaved();
-        markSaved();
-        onToast(`Saved scene "${name}"`);
-      } catch (e) {
-        onToast(`Error: ${e.message}`, true);
-      }
-    },
-    loadNamed: async (name) => {
-      try {
-        const r = await api.loadNamedScene(name);
-        const s = withBoxes(r.scene);
-        resetHistory(s);
-        setScene(s);
-        savedRef.current = s;
-        setDirty(false);
+      }, `Saved scene "${name}"`),
+    loadNamed: (name) =>
+      write(async () => {
+        await sync.loadNamed(name);
         setSelId(null);
-        onToast(`Loaded "${name}"`);
-        onChanged && onChanged();
-      } catch (e) {
-        onToast(`Error: ${e.message}`, true);
-      }
-    },
+      }, `Loaded "${name}"`),
     deleteNamed: async (name) => {
       try {
         await api.deleteNamedScene(name);
@@ -333,12 +271,8 @@ export function useScene(onToast, onChanged, media = []) {
       }
     },
     setBackground: (patch) =>
-      setScene((s) => ({ ...s, background: { ...s.background, ...patch } })),
-    addWidget: (type, cols, rows) => {
-      const w = newWidget(type, cols, rows);
-      setScene((s) => ({ ...s, widgets: [...s.widgets, w] }));
-      setSelId(w.id);
-    },
+      edit((s) => ({ ...s, background: { ...s.background, ...patch } }), "background"),
+    addWidget: (type, cols, rows) => place(newWidget(type, cols, rows)),
     // Place a library image into the scene as an image widget, scaled to fit
     // fully within the panel while preserving its aspect ratio (so a tall image
     // on a square panel isn't cropped), then centered.
@@ -352,8 +286,7 @@ export function useScene(onToast, onChanged, media = []) {
       w.config = { media_id: item.id, w: tw, h: th, fit: "cover" };
       w.x = Math.round((cols - tw) / 2);
       w.y = Math.round((rows - th) / 2);
-      setScene((s) => ({ ...s, widgets: [...s.widgets, w] }));
-      setSelId(w.id);
+      return place(w);
     },
     // Place a sprite sheet character in the scene: the largest integer scale
     // that keeps it within a third of the panel, parked bottom-left.
@@ -372,8 +305,7 @@ export function useScene(onToast, onChanged, media = []) {
       };
       w.x = 2;
       w.y = Math.max(0, rows - fh * scale - 2);
-      setScene((s) => ({ ...s, widgets: [...s.widgets, w] }));
-      setSelId(w.id);
+      return place(w);
     },
     // Place a world (tilemap) filling the panel, underneath everything else.
     // One world per scene: if there already is one, switch its map instead
@@ -381,35 +313,20 @@ export function useScene(onToast, onChanged, media = []) {
     addWorld: (world, cols, rows) => {
       const existing = scene.widgets.find((x) => x.type === "world");
       if (existing) {
-        setScene((s) => ({
-          ...s,
-          widgets: s.widgets.map((x) => (x.id === existing.id ? { ...x, config: { ...x.config, world_id: world.id } } : x)),
-        }));
         setSelId(existing.id);
-        return;
+        return editWidget(existing.id, (w) => ({ ...w, config: { ...w.config, world_id: world.id } }), null);
       }
       const w = newWidget("world", cols, rows);
       w.config = { ...w.config, world_id: world.id };
       w.x = 0;
       w.y = 0;
-      setScene((s) => ({ ...s, widgets: [w, ...s.widgets] }));
-      setSelId(w.id);
+      return place(w, true);
     },
-    updateWidget: (id, patch) =>
-      setScene((s) => ({
-        ...s,
-        widgets: s.widgets.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-      })),
-    updateConfig: (id, patch) =>
-      setScene((s) => ({
-        ...s,
-        widgets: s.widgets.map((w) =>
-          w.id === id ? { ...w, config: { ...w.config, ...patch } } : w
-        ),
-      })),
+    updateWidget: (id, patch) => editWidget(id, (w) => ({ ...w, ...patch })),
+    updateConfig: (id, patch) => editWidget(id, (w) => ({ ...w, config: { ...w.config, ...patch } })),
     // Draw order = array order (index 0 = bottom). Reordering changes layering.
     moveWidget: (id, dir) =>
-      setScene((s) => {
+      edit((s) => {
         const arr = [...s.widgets];
         const i = arr.findIndex((w) => w.id === id);
         if (i < 0) return s;
@@ -425,14 +342,10 @@ export function useScene(onToast, onChanged, media = []) {
         arr.splice(j, 0, item);
         return { ...s, widgets: arr };
       }),
-    toggleHidden: (id) =>
-      setScene((s) => ({
-        ...s,
-        widgets: s.widgets.map((w) => (w.id === id ? { ...w, hidden: !w.hidden } : w)),
-      })),
+    toggleHidden: (id) => editWidget(id, (w) => ({ ...w, hidden: !w.hidden }), null),
     removeWidget: (id) => {
-      const removed = sceneRef.current.widgets.find((w) => w.id === id);
-      setScene((s) => ({ ...s, widgets: s.widgets.filter((w) => w.id !== id) }));
+      const removed = scene.widgets.find((w) => w.id === id);
+      edit((s) => ({ ...s, widgets: s.widgets.filter((w) => w.id !== id) }));
       setSelId((p) => (p === id ? null : p));
       onToast(removed ? `Removed ${removed.type}` : "Widget removed", false, {
         label: "Undo",
@@ -441,52 +354,36 @@ export function useScene(onToast, onChanged, media = []) {
     },
     undo,
     redo,
-    canUndo,
-    canRedo,
-    dirty,
     toast: onToast,
-    // Music mode is part of the scene; the header/mobile toggle persists it
-    // immediately (like Show on panel), other music settings save with the scene.
-    musicMode: Boolean(scene.music?.enabled),
+    // On the panel and music mode are switches: they take effect at once and
+    // never carry the scene along. Only "Show on panel" with unsaved edits saves
+    // those first.
+    musicMode: scene.music.enabled,
     musicPreview,
     setMusicPreview,
-    updateMusic: (patch) => setScene((s) => ({ ...s, music: { ...MUSIC_MODE_DEFAULTS, ...(s.music || {}), ...patch } })),
-    setMusicMode: async (on) => {
-      const next = { ...sceneRef.current, music: { ...MUSIC_MODE_DEFAULTS, ...(sceneRef.current.music || {}), enabled: on } };
-      setScene(next);
-      savedRef.current = { ...savedRef.current, music: next.music };
-      try {
-        await api.setMusicMode(on);
-        onToast(on ? "Music mode on — plays fullscreen art when a track starts" : "Music mode off");
-        onChanged && onChanged();
-      } catch (e) {
-        onToast(`Error: ${e.message}`, true);
-      }
-    },
-    save: async (weather) => {
-      try {
-        await api.saveScene(scene);
+    updateMusic: (patch) =>
+      edit((s) => ({ ...s, music: { ...MUSIC_MODE_DEFAULTS, ...(s.music || {}), ...patch } }), "music"),
+    setMusicMode: (on) =>
+      write(
+        () => sync.setMusicMode(on),
+        on ? "Music mode on — plays fullscreen art when a track starts" : "Music mode off"
+      ),
+    save: (weather) =>
+      write(async () => {
+        if (sync.get().dirty) await sync.push();
         if (weather) await api.updateSettings(weather);
-        markSaved();
-        onToast("Scene saved");
-        onChanged && onChanged();
-      } catch (e) {
-        onToast(`Error: ${e.message}`, true);
-      }
+      }, "Scene saved"),
+    toggle: () => {
+      const on = !scene.enabled;
+      return write(() => sync.setEnabled(on), on ? "Scene showing on panel" : "Scene off");
     },
-    toggle: async () => {
-      const enabled = !scene.enabled;
-      const next = { ...sceneRef.current, enabled };
-      setScene(next);
-      savedRef.current = next; // toggling on/off persists immediately, not a dirty edit
-      setDirty(false);
-      try {
-        await api.saveScene(next);
-        onToast(enabled ? "Scene showing on panel" : "Scene off");
-        onChanged && onChanged();
-      } catch (e) {
-        onToast(`Error: ${e.message}`, true);
-      }
+    // The scene changed on the Pi while it was edited here (see SceneConflict).
+    keepMine: () => sync.keepMine().catch((e) => onToast(`Error: ${e.message}`, true)),
+    takeTheirs: () => {
+      sync.takeTheirs();
+      setSelId(null);
+      onToast("Using the scene from the Pi", false, { label: "Undo", onClick: undo });
     },
+    decideLater: () => sync.decideLater(),
   };
 }

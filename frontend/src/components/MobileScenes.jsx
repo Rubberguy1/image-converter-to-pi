@@ -34,9 +34,9 @@ export default function MobileScenes({ sc, onToast, goEditor }) {
             value={name}
             placeholder="e.g. Clock"
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && saveAs()}
+            onKeyDown={(e) => e.key === "Enter" && sc.loaded && saveAs()}
           />
-          <button className="primary" onClick={saveAs}>Save</button>
+          <button className="primary" onClick={saveAs} disabled={!sc.loaded}>Save</button>
         </div>
         {sc.dirty && (
           <p className="field-hint">You have unsaved edits — saving stores them as this preset.</p>

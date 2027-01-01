@@ -7,6 +7,10 @@ HTTP JSON API (GET/POST /json/state). Three directions:
     wled_follows_panel : the lights turn off/on with the panel
     mirror             : both (edge-detected; WLED is the source of truth on sync)
 
+"Off" means asleep or nothing to show. A blank panel turns the lights off but
+isn't put to sleep, so the next song or scene turns both on again. Lights switched
+off by anyone else do put it to sleep, until they come on again or someone wakes it.
+
 HTTP polling keeps setup trivial (just the WLED IP). The design leaves room to
 swap in MQTT later for instant, event-driven sync.
 """
@@ -137,26 +141,40 @@ class WledSync:
                 await asyncio.sleep(self._poll)
 
     async def _tick(self) -> None:
-        assert self._client is not None
-        wled_on = await self._client.get_on()
+        client = self._client
+        assert client is not None
+        wled_on = await client.get_on()
+        if client is not self._client:
+            return  # configured anew meanwhile
         if wled_on is None:
-            self._error = f"cannot reach WLED at {self._base_url}"
+            self._error = self._unreachable()
             return
         self._error = None
         self._wled_on = wled_on
 
         # Panel follows the lights (apply first so WLED wins in mirror mode).
-        if self._direction in ("panel_follows_wled", "mirror"):
-            if wled_on != self._last_wled_on:
-                if wled_on:
-                    self._player.wake()
-                else:
-                    self._player.sleep()
+        if self._direction in ("panel_follows_wled", "mirror") and wled_on != self._last_wled_on:
+            if wled_on:
+                self._player.wake()
+            else:
+                self._player.sleep()
+            # What that did to the panel is no reason to switch the lights.
+            self._last_panel_active = self._player.is_active()
         self._last_wled_on = wled_on
 
         # Lights follow the panel.
         panel_active = self._player.is_active()
-        if self._direction in ("wled_follows_panel", "mirror"):
-            if panel_active != self._last_panel_active:
-                await self._client.set_on(panel_active)
+        if self._direction in ("wled_follows_panel", "mirror") and panel_active != self._last_panel_active:
+            done = await client.set_on(panel_active)
+            if client is not self._client:
+                return
+            if not done:
+                self._error = self._unreachable()
+                return  # the next tick tries again
+            # Our own doing. Taken for somebody at the switch, it would put a
+            # panel that is only blank to sleep, and nothing would wake it.
+            self._wled_on = self._last_wled_on = panel_active
         self._last_panel_active = panel_active
+
+    def _unreachable(self) -> str:
+        return f"cannot reach WLED at {self._base_url}"

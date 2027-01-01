@@ -414,9 +414,9 @@ export default function SceneCanvas({ sc, cols, rows, music, media, sprites }) {
   return (
     <div className="scene-workspace">
       <div className="editor-head">
-        <h2 className="editor-onair" title={sc.scene.enabled ? "Showing on the panel" : "Not shown on the panel"}>
-          <span className={`onair-dot ${sc.scene.enabled ? "live" : ""}`} aria-hidden="true" />
-          {sc.scene.enabled ? "On air" : "Off"}
+        <h2 className="editor-onair" title={sc.asleep ? "The panel is asleep" : sc.scene.enabled ? "Showing on the panel" : "Not shown on the panel"}>
+          <span className={`onair-dot ${sc.scene.enabled && !sc.asleep ? "live" : ""}`} aria-hidden="true" />
+          {sc.asleep ? "Asleep" : sc.scene.enabled ? "On air" : "Off"}
         </h2>
         <div className="editor-undo">
           <button
