@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import Icon from "./Icon.jsx";
+import ScenePreview from "./ScenePreview.jsx";
 import RangeInput from "./RangeInput.jsx";
 import HeaderDropdown from "./HeaderDropdown.jsx";
 import MusicPanel from "./MusicPanel.jsx";
@@ -65,11 +66,7 @@ export default function MobileHome({ sc, status, dims, onToast, onChanged, goEdi
           <span className="muted small mhome-dims">{dims.cols}×{dims.rows}</span>
         </div>
         <div className="mhome-preview">
-          {sc.previewUrl ? (
-            <img src={sc.previewUrl} alt="live panel" />
-          ) : (
-            <div className="placeholder">…</div>
-          )}
+          <ScenePreview preview={sc.preview} alt="live panel" empty={<div className="placeholder">…</div>} />
         </div>
         <div className="mhome-actions">
           <button className="primary" onClick={goEditor}>

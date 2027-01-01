@@ -67,6 +67,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixel-web"
+version = "0.1.0"
+dependencies = [
+ "pixel-draw",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"

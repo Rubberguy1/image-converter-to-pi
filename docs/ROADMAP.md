@@ -42,8 +42,8 @@ list. Bold ones were checked twice.
   (`extension/background.js`).
 - 🟢 Screen mirroring freezes when its tab is in the background (`ScreenMirror.jsx`).
 - 🟢 The arrow keys stop working after a click on the scene canvas (`SceneCanvas.jsx`).
-- 🟢 Scene previews can arrive out of order and cost the Pi more than they need to
-  (`useScene.js`).
+- 🟡 With music mode on and a track playing, previews are still drawn by the Pi: the
+  music view isn't in the engine yet (`scene/preview.py`).
 - 🟢 Number fields in the scene, notification and game-server panels fight typing (the
   Sprite Studio's `NumInput.jsx` doesn't: use it there too).
 - 🟢 Losing the Pi shows nothing; the header's brightness ignores the keyboard; on the

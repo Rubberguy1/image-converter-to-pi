@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
-import { api } from "../api.js";
+import React, { useEffect } from "react";
 import { layerLabel } from "./SceneSidebar.jsx";
+import ScenePreview, { usePreview } from "./ScenePreview.jsx";
 
 const look = (w) => w && JSON.stringify([w.type, w.x, w.y, w.color, w.size, w.align, Boolean(w.hidden), w.config]);
 
@@ -20,23 +20,8 @@ function Contents({ of: { widgets }, other, label }) {
 export default function SceneConflict({ sc, media, sprites }) {
   const label = (w) => layerLabel(w, media, sprites);
   const theirs = sc.conflict.scene;
-  const [theirUrl, setTheirUrl] = useState(null);
-
-  useEffect(() => {
-    let url;
-    let gone = false;
-    api.scenePreviewUrl(theirs).then(
-      (u) => {
-        url = u;
-        gone ? URL.revokeObjectURL(u) : setTheirUrl(u);
-      },
-      () => {}
-    );
-    return () => {
-      gone = true;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [theirs]);
+  const theirPreview = usePreview(theirs);
+  const placeholder = <div className="placeholder">…</div>;
 
   useEffect(() => {
     const key = (e) => e.key === "Escape" && sc.decideLater();
@@ -55,11 +40,11 @@ export default function SceneConflict({ sc, media, sprites }) {
         </p>
         <div className="conflict-versions">
           <figure>
-            {theirUrl ? <img src={theirUrl} alt="The scene on the Pi" /> : <div className="placeholder">…</div>}
+            <ScenePreview preview={theirPreview} alt="The scene on the Pi" empty={placeholder} />
             <figcaption><b>On the Pi</b> <Contents of={theirs} other={sc.scene} label={label} /></figcaption>
           </figure>
           <figure>
-            {sc.previewUrl ? <img src={sc.previewUrl} alt="Your version of the scene" /> : <div className="placeholder">…</div>}
+            <ScenePreview preview={sc.preview} alt="Your version of the scene" empty={placeholder} />
             <figcaption><b>Yours</b> <Contents of={sc.scene} other={theirs} label={label} /></figcaption>
           </figure>
         </div>

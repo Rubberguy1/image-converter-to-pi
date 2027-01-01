@@ -46,8 +46,9 @@ below) so it doesn't slide.
 5. Select the world to choose the **Star** (the camera follows it), the **Time
    of day**, the **Weather** and the **Camera**.
 
-The editor preview shows NPCs at their start points; the panel (or the
-emulator at :8888) shows them moving.
+The editor preview is alive too: everyone goes about their day as on the panel. Select
+somebody to see where their speech bubble goes. (Browsers that can't play it show the
+start points instead.)
 
 ## Making a map in Tiled
 

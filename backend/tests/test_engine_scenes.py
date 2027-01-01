@@ -1,8 +1,11 @@
-"""The engine plays scenes by itself, and the editor's previews are drawn by the app. These
-tests hold the two against each other, pixel by pixel, while everything happens that can
-happen in a scene. They need native/engine's replay program (or PIXEL_REPLAY=/path/to/it):
+"""The engine plays scenes by itself, and without it the app draws them. These tests hold the
+two against each other, pixel by pixel, while everything happens that can happen in a scene.
+They need native/engine's replay program:
 
     cd native/engine && cargo build --release -p pixel-draw --example replay
+
+PIXEL_REPLAY=/path/to/another tests another build, like the one the web app previews scenes
+with: native/engine/web/replay.mjs.
 """
 import io
 import json
@@ -26,6 +29,7 @@ import app.world.ambience as ambience_mod
 from app.music.base import NowPlaying
 from app.scene.model import Background, Scene, Widget
 from app.scene.plan import ScenePlan
+from app.scene.preview import PreviewPlanner
 from app.scene.runner import SceneRunner
 from app.sprites import SpriteStore
 from app.world import WorldStore, create_village
@@ -187,7 +191,7 @@ class Stage:
                 pair.paste(ours, (0, 0))
                 pair.paste(theirs, (ours.width + 4, 0))
                 pair.resize((pair.width * 6, pair.height * 6), Image.NEAREST).save(Path(folder) / f"{context}.png")
-            raise AssertionError(f"{context}: different in {box}, {answer['scene']}")
+            raise AssertionError(f"{context}: different in {box}, {answer.get('scene')}")
         return ours, answer
 
 
@@ -415,7 +419,7 @@ def test_it_never_sleeps_through_a_change(stage, seed):
         for part in (0.3, 0.6, 0.95) if wait is None or wait > 0.017 else ():
             now = it.clock.now + (1.0 if wait is None else wait) * part
             between, _ = it.replay.draw(now, it.clock.localtime())
-            assert between.tobytes() == after.tobytes(), f"seed{seed}-tick{tick}: {part} of {wait} s, {answer['scene']}"
+            assert between.tobytes() == after.tobytes(), f"seed{seed}-tick{tick}: {part} of {wait} s, {answer.get('scene')}"
         it.clock.advance(1.0 if wait is None else wait)
 
 
@@ -433,3 +437,23 @@ def test_the_village_looks_the_same_all_day(stage, tmp_path):
         pictures.add(picture.tobytes())
         it.clock.advance(0.05)
     assert len(pictures) > 300  # and it's alive
+
+
+@needs_replay
+def test_previews_show_what_will_be_on_the_panel(stage, tmp_path):
+    """The same pictures come out of a preview's plan as the app draws for the editor."""
+    it = stage()
+    village = it.add_village(tmp_path)
+    someone = next(w for w in village.widgets if w.type == "sprite")
+    config = {k: v for k, v in someone.config.items() if k != "world"}
+    it.scene = Scene(background=Background(type="color", color="#203040"), widgets=[
+        Widget(id="t", type="text", x=3, y=2, color="#FFCC00", config={"text": "Hello", "w": 50, "h": 12}),
+        Widget(id="s", type="sprite", x=20, y=40, config={**config, "presence": {"mode": "on_events", "idle_seconds": 0.1}}),
+    ])
+    planner = PreviewPlanner(it.runner)
+    it.replay.show(planner.preview(it.scene, None))
+    it.replay.draw(it.clock.now, it.clock.localtime())
+    it.clock.advance(5)  # the bubble has been typed, and nobody left
+    browser, _ = it.replay.draw(it.clock.now, it.clock.localtime())
+    frames = it.runner.render_animation(it.scene)
+    assert browser.tobytes() in [f.image.convert("RGB").tobytes() for f in frames]

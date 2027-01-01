@@ -3,7 +3,8 @@
 The app decides what happens: which animation a character plays, what it says, what the
 clock reads. Everything that happens many times a second (walking, typing, daylight, rain,
 playing animations) is the engine's job, so it stays smooth while the app is busy and goes
-on while it restarts. Previews in the editor still use SceneRunner.render;
+on while it restarts. The editor's previews are played the same way, in the browser
+(preview.py). SceneRunner.render draws scenes without the engine;
 tests/test_engine_scenes.py keeps the two looking the same.
 
 A plan is a list of layers from back to front, and the parts they use: pictures,
@@ -54,8 +55,9 @@ class Part:
 class ScenePlan:
     """What the player shows when the engine plays the scene, in place of frames."""
 
-    def __init__(self, layers: list[dict], parts: dict[str, Part]) -> None:
+    def __init__(self, layers: list[dict], parts: dict[str, Part], widgets: list | None = None) -> None:
         self.layers, self.parts = layers, parts
+        self.widgets = widgets or [None] * len(layers)  # which widget each layer shows, if any
         # NaN and infinity aren't JSON; the engine would refuse them.
         self.text = json.dumps(layers, allow_nan=False)
 
@@ -108,6 +110,7 @@ class Planner:
         self._parts: dict[tuple, Part] = {}
         self._now: dict[tuple, Part] = {}   # ...and this one so far
         self._count = 0
+        self._prefix = ""                   # of the names we make up
         # Characters that were needed from a font besides ASCII, for as long as we run:
         # a bubble can stay up longer than we know of.
         self._letters: dict[str, set[str]] = {}
@@ -117,11 +120,12 @@ class Planner:
         r = self._runner
         self._now = {}
         cw, ch = r.content_size
-        layers = [self._background(scene.background, cw, ch)]
-        widgets, on_top, npcs, music = r._arrange(scene)
+        layers, shows = [self._background(scene.background, cw, ch)], [None]
+        widgets, on_top, npcs, music = self._arrange(scene)
         for widgets, music_up in ((widgets, False), (on_top, True)):
             if music_up and music:
                 layers.append(self._music_view(music))
+                shows.append(None)
             for widget in widgets:
                 try:
                     layer = self._widget(widget, npcs.get(widget.id, []), music_up, cw, ch)
@@ -130,18 +134,34 @@ class Planner:
                     continue
                 if layer:
                     layers.append(layer)
+                    shows.append(widget)
         self._parts = self._now
         parts = {p.key: p for p in self._parts.values()}
         if sum(p.size for p in parts.values()) > MOST_BYTES:
             raise TooBig
-        return ScenePlan(layers, parts)
+        return ScenePlan(layers, parts, shows)
 
+    # --- what's going on right now (previews have their own idea of that) ---
+    def _arrange(self, scene):
+        return self._runner._arrange(scene)
+
+    def _intent(self, widget, sp) -> dict:
+        """What a character does, and what it says."""
+        r, cfg = self._runner, widget.config or {}
+        clip, text, event = r._sprite_intent(sp, cfg, r._sprite_state(widget.id), time.monotonic(), False)
+        return {"clip": clip, "text": text, "event": event,
+                "after": r._clip_after_talking(sp, cfg), "idle": r._widget_idle(sp, cfg)}
+
+    def _talks(self, npc, star: str | None) -> bool:
+        return self._runner._npc_talks(npc.id, star, time.monotonic())
+
+    # --- parts ---
     def _part(self, what: tuple, make: Callable[[], tuple[dict, int, Callable[[], bytes]]], name: str = "") -> Part:
         """The part that `what` names. `make` is only called for a new one."""
         part = self._now.get(what) or self._parts.get(what)
         if part is None:
             self._count += 1
-            part = Part(name or f"{what[0]}{self._count}", *make())
+            part = Part(name or f"{self._prefix}{what[0]}{self._count}", *make())
         self._now[what] = part
         return part
 
@@ -236,20 +256,19 @@ class Planner:
         frames = r._sprite_renderer.frames(sp, 1, False)
         if not frames:
             return None
-        clip, text, event = r._sprite_intent(sp, cfg, r._sprite_state(widget.id), time.monotonic(), False)
-        presence = self._presence(cfg)
+        intent, presence = self._intent(widget, sp), self._presence(cfg)
         return {
             "kind": "sprite", "id": widget.id, "sprite": self._character(sp, frames),
             "x": int(widget.x), "y": int(widget.y),
             "scale": max(1, min(MAX_SCALE, int(cfg.get("scale", 1) or 1))),
             "flip": bool(cfg.get("flip")),
-            "bubble": self._bubble(widget, text), "presence": presence,
-            "over_music": music_up and presence["music"] == "events",
-            "intent": {"clip": clip, "text": text, "event": event,
-                       "after": r._clip_after_talking(sp, cfg), "idle": r._widget_idle(sp, cfg)},
+            "bubble": self._bubble(widget, intent["text"]), "presence": presence,
+            "over_music": music_up and bool(presence) and presence["music"] == "events",
+            "intent": intent,
         }
 
-    def _presence(self, cfg: dict) -> dict:
+    def _presence(self, cfg: dict) -> dict | None:
+        """How it leaves and comes back, if it does."""
         pres = self._runner._presence_cfg(cfg)
         way = str(pres.get("direction", "left"))
         return {
@@ -364,7 +383,7 @@ class Planner:
         if world is None:
             return None
         npcs = [n for n in npcs if not n.hidden]
-        star, now = r._world_star(Scene(widgets=npcs), widget), time.monotonic()
+        star = r._world_star(Scene(widgets=npcs), widget)
         people = []
         for n in npcs:
             # Someone whose pictures can't be read still lives there, unseen.
@@ -373,7 +392,7 @@ class Planner:
             base, radius, speed, lo, hi = brain_settings(brain)
             people.append({
                 **person, "presence": None, "over_music": False,
-                "spawn": str((n.config or {}).get("spawn") or ""), "talks": r._npc_talks(n.id, star, now),
+                "spawn": str((n.config or {}).get("spawn") or ""), "talks": self._talks(n, star),
                 "brain": {
                     "wanders": base == "wander", "radius": radius, "speed": speed, "pause": [lo, hi],
                     "routine": [{"at": s.at, "spot": s.spot, "do": s.do, "clip": s.clip} for s in parse_routine(brain)],

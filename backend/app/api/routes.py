@@ -788,6 +788,42 @@ async def scene_preview(req: Request, body: dict, music: bool = False):
     return resp
 
 
+class ScenePlanIn(BaseModel):
+    scene: dict
+    viewer: str = Field("", max_length=64)     # which editor this is
+    selected: str | None = None                # the widget that's being edited
+    size: tuple[int, int] | None = None        # of the picture it shows now
+    has: list[str] = Field(default_factory=list, max_length=4096)  # parts it doesn't need again
+    seen: str = ""                             # the last answer's `seen`
+
+
+@router.post("/scene/plan")
+async def scene_plan(req: Request, body: ScenePlanIn):
+    """Describe a (possibly unsaved) scene for a browser that plays the preview itself
+    (see scene/preview.py). 204 when nothing has changed since the last answer, 422 when
+    it has to be /scene/preview instead."""
+    from ..scene import Scene
+    from ..scene.preview import CantPreview
+
+    runner = _scene(req)
+    try:
+        scene = Scene.from_json(body.scene)
+    except Exception as exc:
+        raise HTTPException(400, f"invalid scene: {exc}")
+    packed = "gzip" in req.headers.get("accept-encoding", "")
+    t0 = time.perf_counter()
+    try:
+        message = await runner.previews.describe(
+            scene, body.viewer, body.selected, size=body.size, has=body.has, seen=body.seen, compress=packed)
+    except CantPreview:
+        raise HTTPException(422, "this scene can't be previewed in the browser")
+    perf.preview.add((time.perf_counter() - t0) * 1000.0)
+    if message is None:
+        return Response(status_code=204)
+    headers = {"Cache-Control": "no-store", **({"Content-Encoding": "gzip"} if packed else {})}
+    return Response(message, media_type="application/octet-stream", headers=headers)
+
+
 # --- sprites (the assistant's sprite sheets) ---
 class ClipIn(BaseModel):
     frames: list[int] = Field(default_factory=list)

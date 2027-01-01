@@ -13,6 +13,7 @@ comes next: [performance architecture](../../docs/superpowers/specs/2026-12-31-p
 | `draw/` | Pictures, animations, the overlay, and how panels are arranged. No files, clock or hardware, so it also builds for the browser. |
 | `draw/src/scene/` | Scenes: worlds and who lives there, characters, speech bubbles, daylight, weather. |
 | `daemon/` | The program: socket, settings, timing, and the matrix library. |
+| `web/` | `draw/` for the web app, which previews scenes with it. |
 | `virtual-panel/` | A pretend panel for tests. |
 
 ## Building and testing
@@ -31,10 +32,30 @@ cargo build --release -p pixel-draw --example replay
 cd ../../backend && python -m pytest tests/test_engine.py tests/test_engine_live.py tests/test_engine_scenes.py
 ```
 
-The app can draw scenes too (`SceneRunner.render`), for previews and for panels without the
-engine. `test_engine_scenes.py` makes up scenes, lets things happen in them and compares the
+The app can draw scenes too (`SceneRunner.render`), for panels without the engine. `test_engine_scenes.py` makes up scenes, lets things happen in them and compares the
 two pixel by pixel, so **a change to how something looks or moves has to be made in both**.
 `SCENE_SEEDS=500 SCENE_FIRST=1000` tries 500 other scenes than usual.
+
+### In the browser
+
+The editor's previews are played by this same drawing code, compiled to
+`frontend/src/engine/draw.wasm`. That file is in git, because the web app also gets built
+where there's no Rust. **After a change to `draw/` or `web/`, build it again** and commit it
+(needs [rustup](https://rustup.rs)):
+
+```bash
+native/engine/web/build.sh
+```
+
+GitHub rebuilds it on every change and fails if the one in git is any different. To compare
+its pictures with the app's:
+
+```bash
+cd backend && PIXEL_REPLAY=../native/engine/web/replay.mjs python -m pytest tests/test_engine_scenes.py
+```
+
+The browser gets a scene from `POST /api/scene/plan`: the same message as below, with a few
+things added that `frontend/src/engine/` needs. `backend/app/scene/preview.py` has the rest.
 
 `virtual-panel` is loaded into the engine and stands in for the Pi's pins: it follows every
 signal the library sends and works out how bright each LED would be. It shows that the

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "../api.js";
+import { usePreview } from "../components/ScenePreview.jsx";
 import { SceneSync } from "./sceneSync.js";
 
-// Widgets whose content changes over time (independently of edits), so the
-// preview must re-render on a timer, not just when the scene object changes.
+// Widgets whose content changes over time (independently of edits), so a preview
+// drawn by the Pi must be asked for on a timer, not just when the scene changes.
 const LIVE_TYPES = new Set(["music", "nowplaying", "clock", "weather", "value", "sprite", "world"]);
 
 // A newly placed world runs on your local time and weather. Worlds saved before
@@ -148,14 +149,8 @@ export function useScene(onToast, onChanged, media = [], status = null) {
   const { loaded } = state;
   const [loadError, setLoadError] = useState("");
   const [selId, setSelId] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState(null);
   const [saved, setSaved] = useState([]);
   const [musicPreview, setMusicPreview] = useState(false); // editor: force the music-mode view
-  const musicPreviewRef = useRef(false);
-  musicPreviewRef.current = musicPreview;
-  const timer = useRef(null);
-  const sceneRef = useRef(scene);
-  sceneRef.current = scene;
 
   const refreshSaved = () =>
     api.listScenes().then((r) => setSaved(r.scenes || [])).catch(() => {});
@@ -210,27 +205,8 @@ export function useScene(onToast, onChanged, media = [], status = null) {
       .then((ran) => ran || onToast("Still waiting for the Pi…"))
       .catch((e) => onToast(`Error: ${e.message}`, true));
 
-  const fetchPreview = useCallback(async () => {
-    try {
-      const url = await api.scenePreviewUrl(sceneRef.current, musicPreviewRef.current);
-      setPreviewUrl((old) => {
-        if (old) URL.revokeObjectURL(old);
-        return url;
-      });
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  // Debounced server-rendered preview whenever the scene is edited.
-  useEffect(() => {
-    if (!loaded) return undefined;
-    timer.current = setTimeout(fetchPreview, 250);
-    return () => clearTimeout(timer.current);
-  }, [scene, loaded, musicPreview, fetchPreview]);
-
-  // When the scene contains animated media (a GIF, or a spinning disc), the
-  // preview is an animated GIF that plays itself — polling would restart it every
+  // When the scene contains animated media (a GIF, or a spinning disc), a preview
+  // from the Pi is an animated GIF that plays itself — polling would restart it every
   // second, so don't. Only poll for non-animated live widgets (a ticking clock).
   const animatedIds = new Set((media || []).filter((m) => m.animated).map((m) => m.id));
   const usesAnimated =
@@ -239,11 +215,14 @@ export function useScene(onToast, onChanged, media = [], status = null) {
     scene.widgets.some((w) => w.type === "music" && w.config?.disc) ||
     scene.widgets.some((w) => w.type === "sprite" && w.config?.sprite_id);
   const hasLive = scene.widgets.some((w) => LIVE_TYPES.has(w.type));
-  useEffect(() => {
-    if (!hasLive || usesAnimated) return undefined;
-    const id = setInterval(() => !document.hidden && fetchPreview(), 1000);
-    return () => clearInterval(id);
-  }, [hasLive, usesAnimated, fetchPreview]);
+  // Somebody in a world shows their speech bubble while they're selected.
+  const selected = scene.widgets.find((w) => w.id === selId && w.type === "sprite" && w.config?.world);
+  const preview = usePreview(scene, {
+    ready: loaded,
+    selected: selected?.id ?? null,
+    music: musicPreview,
+    live: hasLive && !usesAnimated,
+  });
 
   return {
     scene,
@@ -252,7 +231,7 @@ export function useScene(onToast, onChanged, media = [], status = null) {
     asleep: status?.now_showing.source === "off",
     selId,
     setSelId,
-    previewUrl,
+    preview,
     saved,
     refreshSaved,
     saveAs: (name) =>

@@ -190,9 +190,9 @@ native/
     draw/                 drawing; no files, clock or hardware (exists)
     daemon/               socket, settings, matrix library, health numbers (exists)
     virtual-panel/        pretend panel for tests (exists)
-    web/                  `draw` compiled for the browser
+    web/                  `draw` compiled for the browser (exists)
 image/                    SD card image definition (rpi-image-gen)
-frontend/                 as today, plus the in-browser preview
+frontend/src/engine/      plays the preview in the browser (exists)
 ```
 
 The engine doesn't use the Studio's `core` after all. `core` reads sprite files and cuts up
@@ -321,8 +321,22 @@ most of the time, so nearly all the gain is here.
   after a crash of the engine, and is there before Python after a power cut.
 - [ ] On the Pi: run `app.bench`, which now measures the engine too, and look at it.
 
-**Phase 4: previews in the browser.** WebAssembly build, live pixel mirror.
+**Phase 4: previews in the browser.** WebAssembly build, live pixel mirror. The previews are
+built; they work with and without the engine on the Pi.
 - *Go if* editing a scene adds no load to the Pi.
+- [x] Next to none. The Pi describes the scene and sends what's new in it; the browser
+  draws. One edit of the village on a rainy night, on a PC:
+
+  | | Processor time | Sent |
+  |---|---|---|
+  | Drawn by Python, as an animated GIF | 246 ms | 141 KB |
+  | Described, and played by the browser | 1.6 ms | 1.2 KB |
+
+  The first time it's 33 KB for the village, and 125 KB for the drawing code.
+- [x] Dragging shows at once and asks the Pi nothing until you stop.
+- [x] The same pixels as Python and the engine, in the same made-up scenes.
+- [ ] The music view is still drawn by Python, also in previews. It's part of phase 5.
+- [ ] The live mirror: the panel's real pixels over a WebSocket, in place of a GIF.
 
 **Phase 5: remaining widgets**, then delete the Python compositor.
 
@@ -342,7 +356,7 @@ survive restarts and light up early at boot.
 | Risk | What we do about it |
 |---|---|
 | Two languages make the project harder to contribute to | Small engine, plain JSON between the parts, Python still works without the engine until phase 5 |
-| The port drifts from the original | Both draw the same scenes in tests on every change |
+| The port drifts from the original | Both draw the same scenes in tests on every change, and so does the build for the browser |
 | Isolating a core starves the others on a Pi 3 | Measured in phase 1 before anything relies on it |
 | The A/B layout doesn't boot on a Pi 3 B | Tested first; the fallback is a read-only system with one copy |
 | Work clashes with the Sprite Studio update | Nothing here touches the studio before phase 4 |

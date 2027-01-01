@@ -28,7 +28,7 @@ export default function PerfBadge() {
     engine
       ? `The engine draws the scene: ${ms ?? "–"}ms per picture`
       : `Composite: avg ${c.avg_ms}ms · max ${c.max_ms}ms (~${c.fps ?? "–"} fps)`,
-    `Preview render: avg ${p.preview?.avg_ms ?? "–"}ms (${p.preview?.count ?? 0} total)`,
+    `Previews, work for the Pi: avg ${p.preview?.avg_ms ?? "–"}ms (${p.preview?.count ?? 0} total)`,
     `Process CPU: ${cpu ?? "–"}% of one core (includes matrix thread on the Pi)`,
     load != null
       ? `Load avg: ${p.load_avg.join(" / ")} across ${p.cpu_count} cores (~${p.cpu_count}.0 = saturated)`

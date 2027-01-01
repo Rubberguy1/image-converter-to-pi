@@ -11,14 +11,14 @@ import react from "@vitejs/plugin-react";
 // so you get instant frontend HMR while driving the REAL panels on the Pi.
 const apiTarget = process.env.VITE_API_TARGET || "http://localhost:8000";
 
-// Leaves a .gz beside each script and style, so the Pi can send a third of the
+// Leaves a .gz beside each script, style and the engine's drawing code, so the Pi can send a third of the
 // bytes without spending any time on compressing (backend/app/precompressed.py).
 const precompress = {
   name: "precompress",
   apply: "build",
   writeBundle({ dir }) {
     const assets = join(dir, "assets");
-    for (const file of readdirSync(assets).filter((f) => /\.(js|css|svg)$/.test(f)))
+    for (const file of readdirSync(assets).filter((f) => /\.(js|css|svg|wasm)$/.test(f)))
       writeFileSync(join(assets, `${file}.gz`), gzipSync(readFileSync(join(assets, file)), { level: 9 }));
   },
 };

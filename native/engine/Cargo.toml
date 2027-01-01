@@ -2,7 +2,7 @@
 # stays small, with a short list of dependencies and its own build settings.
 [workspace]
 resolver = "3"
-members = ["draw", "daemon"]
+members = ["draw", "daemon", "web"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,3 +22,10 @@ serde_json = "1"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# What the browser has to download.
+[profile.web]
+inherits = "release"
+lto = "fat"
+panic = "abort"
+opt-level = "s"

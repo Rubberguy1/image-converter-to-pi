@@ -39,6 +39,7 @@ from ..world.sim import Camera, Grid, step_camera
 from .model import Background, Scene, Widget, default_music, load_scene, save_scene
 from .pixelfont import get_font
 from .plan import Planner, ScenePlan, TooBig
+from .preview import Previews
 from .render import (
     box_for,
     draw_boxed_text,
@@ -220,6 +221,7 @@ class SceneRunner:
         self._min_frame_ms: float | None = None
         self._task: asyncio.Task | None = None
         self.preview_lock = asyncio.Lock()
+        self.previews = Previews(self)
         # Music mode is a per-scene setting (scene.music). While a track plays
         # the composite crossfades into the fullscreen music view; this is the
         # current blend (0 = scene, 1 = music view) and when it was last stepped.
@@ -870,15 +872,19 @@ class SceneRunner:
         frames, so give the display loop a turn after each one. Rendering them
         in one go froze the panel for as long as the preview took. Waits for the
         map first: the editor asks once, so a preview without it would stay."""
-        for w in scene.widgets:
-            world = self._worlds.get((w.config or {}).get("world_id")) if self._worlds and w.type == "world" else None
-            if world and not self._world_renderer.ready(world):
-                await asyncio.to_thread(self._world_renderer.wait)
+        await self.maps_ready(scene)
         frames = []
         for frame in self._animation(scene, music_preview=music_preview):
             frames.append(frame)
             await asyncio.sleep(0)
         return frames
+
+    async def maps_ready(self, scene: Scene) -> None:
+        """Waits until the maps in the scene are rendered."""
+        for w in scene.widgets:
+            world = self._worlds.get((w.config or {}).get("world_id")) if self._worlds and w.type == "world" else None
+            if world and not self._world_renderer.ready(world):
+                await asyncio.to_thread(self._world_renderer.wait)
 
     def _animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
         self._anim_total = 0

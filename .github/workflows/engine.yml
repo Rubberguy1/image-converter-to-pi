@@ -13,6 +13,7 @@ on:
       - "backend/app/sprites/**"
       - "backend/app/world/**"
       - "backend/tests/**"
+      - "frontend/src/engine/**"
       - ".github/workflows/engine.yml"
   pull_request:
     paths:
@@ -23,6 +24,7 @@ on:
       - "backend/app/sprites/**"
       - "backend/app/world/**"
       - "backend/tests/**"
+      - "frontend/src/engine/**"
       - ".github/workflows/engine.yml"
   workflow_dispatch:
 
@@ -44,7 +46,7 @@ jobs:
         working-directory: native/engine
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt && rustup target add wasm32-unknown-unknown
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
       - uses: actions/cache@v4
         with:
           path: |
@@ -55,8 +57,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --features hardware -- -D warnings
       - run: cargo test --locked
-      # The drawing part has to keep working in a browser.
-      - run: cargo check --locked -p pixel-draw --target wasm32-unknown-unknown
+      # The web app's copy of the drawing code, which is in git.
+      - run: web/build.sh --check
 
       # With the app, and with the real matrix library on a pretend panel. `replay` is for
       # comparing scenes with the app's own drawing.
@@ -68,6 +70,12 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt && python -m pytest -q tests/test_engine.py tests/test_engine_live.py tests/test_engine_scenes.py
+        working-directory: backend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Scenes as the browser draws them
+        run: PIXEL_REPLAY=$PWD/../native/engine/web/replay.mjs python -m pytest -q tests/test_engine_scenes.py
         working-directory: backend
 
   build:
@@ -92,7 +100,7 @@ jobs:
       - run: pip install ziglang==0.17.1 cargo-zigbuild==0.25.1
       - run: ./fetch-library.sh
       # An old glibc, so it also runs on the Raspberry Pi OS of 2021 (bullseye).
-      - run: cargo zigbuild --release --locked --features hardware --target ${{ matrix.target }}.2.31
+      - run: cargo zigbuild --release --locked -p pixel-engine --features hardware --target ${{ matrix.target }}.2.31
       - name: Pack
         run: |
           mkdir pack

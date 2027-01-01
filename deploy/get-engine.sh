@@ -42,7 +42,7 @@ build() {
   command -v cargo >/dev/null 2>&1 || return 1
   echo "   building the engine here; this takes a while on a Pi"
   bash native/engine/fetch-library.sh || return 1
-  (cd native/engine && cargo build --release --locked --features hardware) || return 1
+  (cd native/engine && cargo build --release --locked -p pixel-engine --features hardware) || return 1
   cp native/engine/target/release/pixel-engine "$NEW/dist/"
 }
 
