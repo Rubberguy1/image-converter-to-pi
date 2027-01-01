@@ -237,6 +237,7 @@ def test_something_else_can_come_in_between(running, home):  # noqa: F811
     home.village()
     app = home.open()
     wait_for(app.world)
+    assert app.player.is_active()  # so WLED lights stay on with it
     app.player.set_live(picture(9))
     wait_for(lambda: on_panel(running).tobytes() == picture(9).tobytes())
     app.player.clear_live()
