@@ -334,6 +334,29 @@ async def delete_media(req: Request, media_id: str):
 
 
 # --- display control ---
+# The fixed paths come before "/display/{media_id}", which would take them too.
+@router.post("/display/stop")
+async def display_stop(req: Request):
+    """Blank the panel. The active scene is switched off, or it would be drawn
+    again at once. Music sync stays on: its next track shows again."""
+    _player(req).stop()  # first, or an older picture would flash up
+    if _scene(req).scene.enabled:
+        _scene(req).set_enabled(False)
+    return {"ok": True}
+
+
+@router.post("/display/sleep")
+async def display_sleep(req: Request):
+    _player(req).sleep()
+    return {"ok": True, "asleep": True}
+
+
+@router.post("/display/wake")
+async def display_wake(req: Request):
+    _player(req).wake()
+    return {"ok": True, "asleep": False}
+
+
 @router.post("/display/{media_id}")
 async def display_media(req: Request, media_id: str, body: SettingsIn | None = None):
     item = _require(req, media_id)
@@ -356,12 +379,6 @@ async def display_media(req: Request, media_id: str, body: SettingsIn | None = N
         "animated": len(frames) > 1,
         "music_disabled": music_disabled,
     }
-
-
-@router.post("/display/stop")
-async def display_stop(req: Request):
-    _player(req).stop()
-    return {"ok": True}
 
 
 @router.get("/display/current")
@@ -406,18 +423,6 @@ async def stream_ws(ws: WebSocket):
         log.exception("screen stream error")
     finally:
         player.clear_live()
-
-
-@router.post("/display/sleep")
-async def display_sleep(req: Request):
-    _player(req).sleep()
-    return {"ok": True, "asleep": True}
-
-
-@router.post("/display/wake")
-async def display_wake(req: Request):
-    _player(req).wake()
-    return {"ok": True, "asleep": False}
 
 
 # --- WLED power sync ---

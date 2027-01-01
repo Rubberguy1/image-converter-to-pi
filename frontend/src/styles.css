@@ -254,6 +254,20 @@ header {
   margin-top: 0;
 }
 
+/* Here the buttons may wrap to the left edge, where a menu wouldn't fit. */
+@media (max-width: 1100px) {
+  header {
+    position: relative;
+  }
+  .hdropdown {
+    position: static;
+  }
+  .hdropdown-menu {
+    top: calc(100% + 1px);
+    right: 1rem;
+  }
+}
+
 header h1 {
   font-size: var(--fs-xl);
   margin: 0;
@@ -411,6 +425,25 @@ body.resizing .resizer {
 }
 .status-right input[type="range"] {
   width: 120px;
+}
+.status-right button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.7rem;
+  white-space: nowrap;
+}
+/* One row needs about 1500px: below that the status gets a row of its own,
+   so the buttons at the end stay within reach. */
+@media (max-width: 1500px) {
+  header {
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+  .statusbar {
+    order: 3;
+    flex-basis: 100%;
+  }
 }
 .dot {
   width: 9px;

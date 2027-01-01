@@ -57,6 +57,8 @@ export const api = {
   display: (id, settings) => send(`/api/display/${id}`, "POST", settings),
 
   stop: () => send("/api/display/stop", "POST"),
+  sleep: () => send("/api/display/sleep", "POST"),
+  wake: () => send("/api/display/wake", "POST"),
 
   setBrightness: (value) => send("/api/brightness", "POST", { value }),
 

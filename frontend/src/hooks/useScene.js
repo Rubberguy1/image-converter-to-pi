@@ -245,6 +245,7 @@ export function useScene(onToast, onChanged, media = [], status = null) {
     scene,
     ...state, // loaded, dirty, changed, canUndo, canRedo, conflict
     loadError,
+    asleep: status?.now_showing.source === "off",
     selId,
     setSelId,
     previewUrl,

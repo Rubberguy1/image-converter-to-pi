@@ -22,9 +22,6 @@ list. Bold ones were checked twice.
 
 **The panel**
 
-- 🟢 **Clear, sleep and wake answer 404.** `POST /display/{media_id}` is declared before
-  `/display/stop`, `/sleep` and `/wake`, so it takes them (`backend/app/api/routes.py`).
-  Clear should also switch the scene off, and the status bar should show the error.
 - 🟢 The weather widget freezes the panel while the internet is down
   (`scene/runner.py`): fetch in the background and keep the last value.
 - 🟡 A failed self-update is never retried, and the old code keeps running

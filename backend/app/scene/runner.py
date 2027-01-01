@@ -262,6 +262,7 @@ class SceneRunner:
     def set_enabled(self, enabled: bool) -> None:
         self.scene.enabled = enabled
         save_scene(self.scene)
+        self._last_pushed = None  # switched on again, even the same frame is new
         if not enabled:
             self._player.clear_scene()
 
@@ -304,6 +305,8 @@ class SceneRunner:
             try:
                 if self.scene.enabled:
                     await self._maybe_refresh_weather()
+                    if not self.scene.enabled:
+                        continue  # switched off while waiting
                     self._update_signals()
                     t0 = time.perf_counter()
                     frame = self._composite()

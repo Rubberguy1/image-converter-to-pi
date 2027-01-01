@@ -74,7 +74,7 @@ export default function SceneControls({ sc, cols, rows, media, music, fonts, spr
           : sc.dirty
           ? "Unsaved edits — Save (or Show on panel) writes them to the Pi."
           : scene.enabled
-          ? "Live on the panel · all changes saved."
+          ? `${sc.asleep ? "On, but the panel is asleep" : "Live on the panel"} · all changes saved.`
           : "All changes saved · not shown on the panel yet."}
       </p>
 

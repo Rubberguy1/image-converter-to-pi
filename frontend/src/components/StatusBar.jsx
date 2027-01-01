@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api.js";
+import PanelButtons from "./PanelButtons.jsx";
 import RangeInput from "./RangeInput.jsx";
 
 export default function StatusBar({ status, onChanged, onToast }) {
@@ -48,7 +49,7 @@ export default function StatusBar({ status, onChanged, onToast }) {
           onTouchEnd={(e) => commitBrightness(Number(e.target.value))}
         />
         <span className="val">{brightness}%</span>
-        <button onClick={() => api.stop().then(onChanged)}>⏹ Clear</button>
+        <PanelButtons status={status} onChanged={onChanged} onToast={onToast} />
       </div>
     </div>
   );
