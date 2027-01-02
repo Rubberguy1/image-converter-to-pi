@@ -28,12 +28,19 @@ else
   echo "$CHANGED" | sed 's/^/     /'
 fi
 
-match() { echo "$CHANGED" | grep -qE "$1"; }
+match() { grep -qE "$1" <<< "$CHANGED"; }
 
 need_deps=0;     match '^backend/requirements\.txt$' && need_deps=1
 need_backend=0;  match '^backend/app/' && need_backend=1
 need_frontend=0; match '^frontend/(src/|public/|package.*\.json|vite\.config|index\.html|Dockerfile|docker/)' && need_frontend=1
 need_compose=0;  match '^docker-compose\.yml$' && need_compose=1
+
+# frontend/dist/.version names the web app that's installed. If that isn't this
+# version, an earlier update couldn't get it: try again even if nothing changed.
+UI_VERSION="$($GIT rev-parse HEAD:frontend)"
+if [ -f frontend/dist/.version ] && [ "$(cat frontend/dist/.version)" != "$UI_VERSION" ]; then
+  need_frontend=1
+fi
 
 # --- detect this host's role(s) ---
 has_backend=0
@@ -67,15 +74,44 @@ if [ "$has_backend" -eq 1 ]; then
   elif [ "$need_frontend" -eq 1 ]; then
     if [ ! -d frontend/dist ]; then
       echo "==> frontend changed, but no dist here — skipping build."
-    elif command -v npm >/dev/null 2>&1; then
-      echo "==> frontend changed — rebuilding on-Pi UI"
-      ( cd frontend && { [ -d node_modules ] || npm install; } && npm run build )
     else
-      echo "==> frontend changed but npm not found — skipping build."
-      echo "   (Build frontend/dist on your PC and copy it over, or install Node.)"
+      echo "==> frontend changed — updating the on-Pi UI"
+      if bash deploy/get-ui.sh; then
+        :
+      elif command -v npm >/dev/null 2>&1; then
+        echo "   building it here"
+        ( cd frontend && { [ -d node_modules ] || npm install; } && npm run build )
+        echo "$UI_VERSION" > frontend/dist/.version
+      else
+        echo "waiting" > frontend/dist/.version
+        echo "   and no npm to build it with: keeping the old one. GitHub needs a minute or"
+        echo "   two after a push to main, so run this again later. (Or build frontend/dist"
+        echo "   on your PC and copy it over, or install Node.)"
+      fi
     fi
   else
     echo "==> no frontend changes — skipping on-Pi build."
+  fi
+
+  # Before the app, so that a new app finds the engine it was made for.
+  if grep -qs '^MATRIX_BACKEND=engine' backend/.env; then
+    echo "==> checking the engine"
+    before="$(cat native/engine/dist/.version 2>/dev/null || true)"
+    if ! bash deploy/get-engine.sh; then
+      echo "   keeping the old one. GitHub needs some minutes after a push to main, so run"
+      echo "   this again later."
+    elif [ "$(cat native/engine/dist/.version)" != "$before" ]; then
+      echo "==> restarting pixel-engine"
+      sudo systemctl restart pixel-engine
+    fi
+  fi
+
+  # Installs from before 2027 wait for the network before lighting the panel.
+  UNIT=/etc/systemd/system/pixel-pusher.service
+  if grep -qsE '^(After|Wants)=network-online\.target$' "$UNIT"; then
+    echo "==> letting the panel start before the wifi"
+    sudo sed -i -E '/^(After|Wants)=network-online\.target$/d' "$UNIT"
+    sudo systemctl daemon-reload
   fi
 
   if [ "$need_backend" -eq 1 ] || [ "$need_deps" -eq 1 ]; then

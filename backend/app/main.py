@@ -30,6 +30,7 @@ from .library import LibraryStore
 from .matrix import create_matrix
 from .music import MusicPoller
 from .notifications import NotificationManager
+from .precompressed import Precompressed
 from .scene import SceneRunner
 from .sprites import SpriteStore
 from .world import WorldStore
@@ -87,13 +88,15 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # First, so that the panel keeps its picture if the engine drives it: the
+        # others clear theirs as they stop.
+        player.shutdown()
         await discord_bridge.stop()
         await gameservers.stop()
         await notifications.stop()
         await scene.stop()
         await wled.stop()
         await poller.stop()
-        player.shutdown()
         log.info("Pixel Pusher shut down")
 
 
@@ -106,6 +109,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+if serve_frontend():
+    app.add_middleware(Precompressed, dist=FRONTEND_DIST)
 
 app.include_router(api_router, prefix="/api")
 

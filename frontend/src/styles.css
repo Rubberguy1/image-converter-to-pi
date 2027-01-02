@@ -423,6 +423,10 @@ body.resizing .resizer {
   font-size: var(--fs-md);
   color: var(--muted);
 }
+.status-left .err {
+  color: var(--danger);
+  white-space: nowrap;
+}
 .status-right input[type="range"] {
   width: 120px;
 }
@@ -685,6 +689,20 @@ body.grabbing .pixel-lock {
   background: #000;
   object-fit: contain;
 }
+.live-panel {
+  width: 100%;
+  text-align: center;
+}
+.live-panel .stale {
+  opacity: 0.45; /* the connection is gone: not what's on the panel any more */
+}
+.live-view .panel-preview {
+  max-width: none;
+}
+.live-view .field-hint {
+  margin-bottom: 0;
+  text-align: center;
+}
 .panel-preview.placeholder {
   display: flex;
   align-items: center;
@@ -910,6 +928,9 @@ button:disabled {
   margin-top: 0.25rem;
   line-height: 1.3;
 }
+.field-hint.err {
+  color: var(--danger);
+}
 .update-avail {
   font-weight: 600;
   color: var(--accent);
@@ -1021,6 +1042,7 @@ button.danger { color: var(--danger); }
   min-width: 0;
 }
 .conflict-versions img,
+.conflict-versions canvas,
 .conflict-versions .placeholder {
   display: block;
   width: 100%;
@@ -2033,12 +2055,16 @@ button.danger { color: var(--danger); }
   min-height: 140px;
   max-height: 42vh;
 }
-.mhome-preview img {
+.mhome-preview img,
+.mhome-preview canvas {
   width: 100%;
   height: 100%;
   max-height: 42vh;
   object-fit: contain;
   image-rendering: pixelated;
+}
+.mhome-preview .live-panel {
+  height: 100%;
 }
 .mhome-preview .placeholder {
   color: var(--muted);
@@ -2259,6 +2285,7 @@ button.danger { color: var(--danger); }
    number inputs on the inline Settings page (which isn't a .modal). */
 .control input[type="text"],
 .control input[type="number"],
+.control input[type="time"],
 .control input[type="password"] {
   width: 100%;
   padding: 0.5rem 0.6rem;
@@ -2272,6 +2299,7 @@ button.danger { color: var(--danger); }
 .control select:focus,
 .control input[type="text"]:focus,
 .control input[type="number"]:focus,
+.control input[type="time"]:focus,
 .control input[type="password"]:focus {
   outline: none;
   border-color: var(--accent);
@@ -3335,4 +3363,9 @@ button.wide {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
+}
+
+/* The native clock icon is black by default: invisible on these fields. */
+.control input[type="time"] {
+  color-scheme: dark;
 }

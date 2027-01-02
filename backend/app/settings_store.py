@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 
+from . import storage
 from .config import DATA_DIR, settings
 
 log = logging.getLogger(__name__)
@@ -38,6 +39,9 @@ EDITABLE: dict[str, bool] = {
     "matrix_pwm_bits": False,    # colour depth; preview simulates it live
     "matrix_pwm_lsb_nanoseconds": False,   # lower = higher refresh (anti-flicker)
     "matrix_limit_refresh_rate_hz": False,  # 0 = unlimited
+    "matrix_pwm_dither_bits": False,
+    "matrix_slowdown_data": False,
+    "matrix_slowdown_clock": False,
     "matrix_brightness": False,  # applies live
     # Music provider credentials.
     "plex_base_url": False,
@@ -70,6 +74,9 @@ RESTART_FIELDS = {
     "matrix_pwm_bits",
     "matrix_pwm_lsb_nanoseconds",
     "matrix_limit_refresh_rate_hz",
+    "matrix_pwm_dither_bits",
+    "matrix_slowdown_data",
+    "matrix_slowdown_clock",
     "matrix_chain_length",
     "matrix_parallel",
 }
@@ -91,9 +98,7 @@ def load_and_apply() -> None:
 
 def _save_locked() -> None:
     data = {key: getattr(settings, key) for key in EDITABLE}
-    tmp = _PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(_PATH)
+    storage.save(_PATH, json.dumps(data, indent=2))
 
 
 def public_view() -> dict:

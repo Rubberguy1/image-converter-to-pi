@@ -7,10 +7,11 @@ tile under the foot line) is solid.
 """
 from __future__ import annotations
 
+import heapq
 import math
 import random
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 GRAVITY = 96.0         # px/s², side view
 MAX_FALL = 240.0       # px/s; a bottomless looping column must not cost more per tick forever
@@ -42,12 +43,13 @@ class Grid:
     def tile_at(self, px: float, py: float) -> tuple[int, int]:
         return math.floor(px / self.tw), math.floor(py / self.th)
 
-    def nearest_walkable(self, tx: int, ty: int) -> tuple[int, int] | None:
+    def nearest_walkable(self, tx: int, ty: int, avoid=frozenset()) -> tuple[int, int] | None:
+        """The closest free tile, skipping any in `avoid` (tiles others have claimed)."""
         tx, ty = min(max(tx, 0), self.cols - 1), min(max(ty, 0), self.rows - 1)
         seen, q = {(tx, ty)}, deque([(tx, ty)])
         while q:
             x, y = q.popleft()
-            if not self.solid(x, y):
+            if not self.solid(x, y) and (x, y) not in avoid:
                 return x, y
             for dx, dy in _DIRS.values():
                 n = ((x + dx) % self.cols if self.wrap_x else x + dx, (y + dy) % self.rows if self.wrap_y else y + dy)
@@ -74,6 +76,15 @@ class Npc:
     vy: float = 0.0
     target: tuple[float, float] | None = None
     pause_until: float = 0.0
+    # Daily routine (see routine.py): which stop it is on, the tiles still to
+    # walk to get there, and whether it has gone indoors (not drawn).
+    stop: str = ""
+    goal: tuple[int, int] | None = None
+    path: list = field(default_factory=list)
+    arrived: bool = False
+    inside: bool = False
+    routine_raw: object = None   # the config list `stops` was parsed from
+    stops: list = field(default_factory=list)
 
 
 def spawn_npc(grid: Grid, world: dict, spawn: str) -> Npc:
@@ -86,7 +97,8 @@ def spawn_npc(grid: Grid, world: dict, spawn: str) -> Npc:
     return Npc(x=px, y=py, home=(px, py), facing="right" if grid.view == "side" else "down")
 
 
-def _brain(brain: dict | None) -> tuple[str, float, float, float, float]:
+def brain_settings(brain: dict | None) -> tuple[str, float, float, float, float]:
+    """(what it does when left alone, how far from home, how fast, shortest and longest pause)"""
     b = {**DEFAULT_BRAIN, **(brain or {})}
     wander = {**DEFAULT_BRAIN["wander"], **(b.get("wander") or {})}
     lo, hi = (list(wander.get("pause") or [2, 6]) + [6])[:2]
@@ -141,24 +153,31 @@ def _blocked(npc: Npc, grid: Grid, nx: float, ny: float) -> bool:
     return grid.view == "side" and not grid.solid(*grid.tile_at(nx, ny))
 
 
+def fall(npc: Npc, grid: Grid, dt: float) -> bool:
+    """Side view: drop when nothing is underfoot. True while the NPC is falling."""
+    if grid.view != "side" or grid.solid(*grid.tile_at(npc.x, npc.y)):
+        return False
+    # Sub-step so a fast fall can't pass through a thin floor.
+    npc.moving = False
+    npc.vy = min(npc.vy + GRAVITY * dt, MAX_FALL)
+    left = npc.vy * dt
+    while left > 0:
+        step = min(1.0, left)
+        left -= step
+        ny = npc.y + step
+        tx, ty = grid.tile_at(npc.x, ny)
+        if grid.solid(tx, ty):
+            npc.y, npc.vy = float(ty * grid.th), 0.0
+            break
+        npc.x, npc.y = grid.wrap(npc.x, ny)
+    return True
+
+
 def step_npc(npc: Npc, grid: Grid, brain: dict, dt: float, now: float, rng: random.Random, paused: bool) -> None:
     dt = max(0.0, min(MAX_DT, dt))
-    base, radius, speed, lo, hi = _brain(brain)
+    base, radius, speed, lo, hi = brain_settings(brain)
 
-    if grid.view == "side" and not grid.solid(*grid.tile_at(npc.x, npc.y)):
-        # Falling: sub-step so a fast fall can't pass through a thin floor.
-        npc.moving = False
-        npc.vy = min(npc.vy + GRAVITY * dt, MAX_FALL)
-        left = npc.vy * dt
-        while left > 0:
-            step = min(1.0, left)
-            left -= step
-            ny = npc.y + step
-            tx, ty = grid.tile_at(npc.x, ny)
-            if grid.solid(tx, ty):
-                npc.y, npc.vy = float(ty * grid.th), 0.0
-                break
-            npc.x, npc.y = grid.wrap(npc.x, ny)
+    if fall(npc, grid, dt):
         return
 
     if paused or base != "wander":
@@ -186,29 +205,124 @@ def step_npc(npc: Npc, grid: Grid, brain: dict, dt: float, now: float, rng: rand
         _stop(npc, now, rng, lo, hi)
 
 
+# --- walking to a place ---
+PATH_BUDGET = 4000     # tiles one search may expand; bounds the cost of a tick on a Pi
+
+
+def _delta(a: float, b: float, size: float, wrap: bool) -> float:
+    """Signed distance from a to b, the short way round on a looping axis."""
+    return ((b - a + size / 2) % size) - size / 2 if wrap else b - a
+
+
+def find_path(grid: Grid, start: tuple[int, int], goal: tuple[int, int], budget: int = PATH_BUDGET) -> list[tuple[int, int]]:
+    """A* over walkable tiles, wrap-aware; the tiles to step through, without
+    `start`. If the goal can't be reached (or the budget runs out) this is the
+    way to the closest tile found, so an NPC walks as near as it can get."""
+    def h(t):
+        return (_tile_dist(t[0], goal[0], grid.cols, grid.wrap_x)
+                + _tile_dist(t[1], goal[1], grid.rows, grid.wrap_y))
+
+    came, cost = {start: None}, {start: 0}
+    heap = [(h(start), 0, start)]
+    best, best_h, n = start, h(start), 0
+    while heap and n < budget:
+        _, neg_g, cur = heapq.heappop(heap)
+        if -neg_g > cost[cur]:
+            continue  # stale entry
+        n += 1
+        if h(cur) < best_h:
+            best, best_h = cur, h(cur)
+        if best_h == 0:
+            break
+        for dx, dy in _DIRS.values():
+            nx, ny = cur[0] + dx, cur[1] + dy
+            if grid.solid(nx, ny):
+                continue
+            nxt = (nx % grid.cols if grid.wrap_x else nx, ny % grid.rows if grid.wrap_y else ny)
+            g = cost[cur] + 1
+            if g < cost.get(nxt, 1 << 30):
+                cost[nxt], came[nxt] = g, cur
+                heapq.heappush(heap, (g + h(nxt), -g, nxt))
+    out = []
+    while best != start:
+        out.append(best)
+        best = came[best]
+    return out[::-1]
+
+
+def walk_path(npc: Npc, grid: Grid, speed: float, dt: float) -> bool:
+    """Top-down: follow npc.path tile by tile. True once it's finished."""
+    left = speed * max(0.0, min(MAX_DT, dt))
+    while npc.path:
+        wx, wy = grid.foot_of(*npc.path[0])
+        dx = _delta(npc.x, wx, grid.w_px, grid.wrap_x)
+        dy = _delta(npc.y, wy, grid.h_px, grid.wrap_y)
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            npc.x, npc.y = wx, wy
+            npc.path.pop(0)
+            continue
+        if left <= 0:
+            break
+        npc.moving = True
+        if abs(dx) >= 1e-6:  # one axis at a time, so corners are never cut
+            step = min(left, abs(dx))
+            npc.facing = "right" if dx > 0 else "left"
+            npc.x, npc.y = grid.wrap(npc.x + math.copysign(step, dx), npc.y)
+        else:
+            step = min(left, abs(dy))
+            npc.facing = "down" if dy > 0 else "up"
+            npc.x, npc.y = grid.wrap(npc.x, npc.y + math.copysign(step, dy))
+        left -= step
+    if not npc.path:
+        npc.moving = False
+        return True
+    return False
+
+
+def walk_toward(npc: Npc, grid: Grid, goal_x: float, speed: float, dt: float) -> bool:
+    """Side view: along the floor toward x, stopping at a wall or a ledge.
+    True once it's there, or as close as it can get."""
+    left = speed * max(0.0, min(MAX_DT, dt))
+    while left > 0:
+        dx = _delta(npc.x, goal_x, grid.w_px, grid.wrap_x)
+        step = min(1.0, left, abs(dx))
+        nx = npc.x + math.copysign(step, dx)
+        if step < 1e-6 or _blocked(npc, grid, nx, npc.y):
+            npc.moving = False
+            return True
+        npc.facing, npc.moving = ("right" if dx > 0 else "left"), True
+        npc.x, npc.y = grid.wrap(nx, npc.y)
+        left -= step
+    return False
+
+
 @dataclass
 class Camera:
     x: float = 0.0
     y: float = 0.0
     ready: bool = False
+    rests: bool = False     # it won't move any more unless the focus does
 
 
-def _cam_axis(cur: float, focus: float, view: int, size: int, wrap: bool, k: float, snap: bool) -> float:
+def _cam_axis(cur: float, focus: float, view: int, size: int, wrap: bool, k: float, snap: bool) -> tuple[float, float]:
+    """(where it is now, where it's going)"""
     want = focus - view / 2
     if not wrap:
         want = (size - view) / 2 if size <= view else min(max(want, 0.0), float(size - view))
-        return want if snap else cur + (want - cur) * k
+        return (want, want) if snap else (cur + (want - cur) * k, cur + (want - cur))
     if snap:
-        return want
+        return want, want
     diff = ((want - cur + size / 2) % size) - size / 2  # the short way round the seam
-    return cur + diff * k
+    return cur + diff * k, cur + diff
 
 
 def step_camera(cam: Camera, focus: tuple[float, float], view_w: int, view_h: int, grid: Grid,
                 dt: float, smoothing: float = 0.15) -> tuple[int, int]:
     k = 1.0 - (1.0 - max(0.01, min(1.0, smoothing))) ** (max(0.0, min(MAX_DT, dt)) * 30)
     snap = not cam.ready
-    cam.x = _cam_axis(cam.x, focus[0], view_w, grid.w_px, grid.wrap_x, k, snap)
-    cam.y = _cam_axis(cam.y, focus[1], view_h, grid.h_px, grid.wrap_y, k, snap)
+    cam.x, to_x = _cam_axis(cam.x, focus[0], view_w, grid.w_px, grid.wrap_x, k, snap)
+    cam.y, to_y = _cam_axis(cam.y, focus[1], view_h, grid.h_px, grid.wrap_y, k, snap)
     cam.ready = True
-    return round(cam.x), round(cam.y)
+    at = round(cam.x), round(cam.y)
+    cam.rests = at == (round(to_x), round(to_y))
+    return at

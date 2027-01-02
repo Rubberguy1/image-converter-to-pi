@@ -14,10 +14,10 @@ import math
 import random
 
 import httpx
-from PIL import Image, ImageDraw, ImageEnhance
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance
 
-from .. import perf
-from ..config import Settings
+from .. import perf, storage
+from ..config import DATA_DIR, Settings
 from ..display import Player
 from ..sprites import TRIGGER_EVENTS, SpriteRenderer, Trigger, anchor_offset, clean_clip_name, draw_bubble, visible_chars
 from ..imaging import (
@@ -32,10 +32,14 @@ from ..imaging import (
 from ..library import LibraryStore
 from ..library.store import RenderSettings
 from ..music import current_levels, synth_levels
+from ..world import ambience as amb_mod
 from ..world.render import WorldRenderer, crop_view
-from ..world.sim import Camera, Grid, spawn_npc, step_camera, step_npc
+from ..world.routine import place_npc, step_life
+from ..world.sim import Camera, Grid, step_camera
 from .model import Background, Scene, Widget, default_music, load_scene, save_scene
 from .pixelfont import get_font
+from .plan import Planner, ScenePlan, TooBig
+from .preview import Previews
 from .render import (
     box_for,
     draw_boxed_text,
@@ -49,6 +53,19 @@ from .render import (
 log = logging.getLogger(__name__)
 
 _WEATHER_TTL = 600.0  # seconds between weather refreshes
+_WEATHER_RETRY = 60.0  # ...and after a failed one
+_PLAN_INTERVAL = 0.1   # how soon the engine hears that something happened
+# The scene that the engine starts with after a power cut, before the app is up. Written
+# once a scene has stayed the same for a while: not for every step of an edit.
+LAST_SCENE = DATA_DIR / "engine-scene.bin"
+_LAST_SCENE_AFTER = 30.0
+_LAST_SCENE_BYTES = 16 * 1024 * 1024
+_ART_PATIENCE = 5.0    # seconds the last song stays up while the next one's art isn't ready
+_TITLE_COLORS = ((255, 255, 255), (200, 204, 214))  # title, artist
+# The engine has the same two (native/engine/draw/src/scene/music.rs):
+_UNSEEN_EVERY = 0.25   # seconds between steps of a scene that's entirely behind the music view
+_EASE = 12.0           # how fast the bars follow what's heard: all the way in 1/12 s
+_TOUR_SECONDS = 20.0  # how long the camera rests on each shot when touring
 _OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
 
 # Speech-bubble defaults (per widget, in config.bubble). Which clip plays for
@@ -158,7 +175,8 @@ class SceneRunner:
         self._client = httpx.AsyncClient(timeout=8.0)
 
         self._weather: dict | None = None
-        self._weather_at = 0.0
+        self._weather_next = 0.0  # monotonic time the next fetch is due
+        self._weather_task: asyncio.Task | None = None
         self._values: dict[str, object] = {}
         # Rendered media frames keyed by (media_id, w, h, fit) — shared by the
         # background and image widgets.
@@ -184,13 +202,20 @@ class SceneRunner:
         self._mask_cache: dict[tuple, Image.Image] = {}
         # Album-art palettes for the visualizer, keyed by track.
         self._palette_cache: dict[str, tuple] = {}
-        # Music view: the last fully-rendered art layer (per track) so a cache
-        # hiccup never fades the view out; pre-rendered marquee text masks.
-        self._music_ready_key = None
-        self._music_last_view: tuple | None = None
+        self._viz_ramps: dict[tuple, Image.Image] = {}  # by size
+        # Music view: the art that was there last (see _music_art), the audio levels as
+        # they're shown, and since when; pre-rendered marquee text masks.
+        self._music_last_art: tuple | None = None
+        self._heard: tuple[list[float], float] = ([], 0.0)
         self._marquee_cache: dict[tuple, Image.Image] = {}
-        # The last frame pushed to the player — identical frames are skipped.
-        self._last_pushed: bytes | None = None
+        # The last frame (or plan, see below) given to the player — identical ones
+        # are skipped.
+        self._last_pushed: bytes | ScenePlan | None = None
+        # With the engine, scenes are described to it instead of drawn here.
+        self._planner = Planner(self)
+        self._plan_problem: str | None = None
+        self._at_rest: ScenePlan | None = None  # for LAST_SCENE, and when to write it
+        self._keep_at: float | None = None
         # The compositor ticks as fast as the fastest on-screen animation needs
         # (so GIFs play at native speed), capped only to bound runaway frame
         # rates. 60 covers every real-world GIF; 64x64 compositing is trivially
@@ -200,11 +225,17 @@ class SceneRunner:
         self._idle_interval = 0.5
         self._min_frame_ms: float | None = None
         self._task: asyncio.Task | None = None
+        self.preview_lock = asyncio.Lock()
+        self.previews = Previews(self)
         # Music mode is a per-scene setting (scene.music). While a track plays
         # the composite crossfades into the fullscreen music view; this is the
-        # current blend (0 = scene, 1 = music view) and when it was last stepped.
+        # current blend (0 = scene, 1 = music view), when it was last stepped, whether it
+        # has arrived, and the track that's shown (np, art, key).
         self._music_blend = 0.0
         self._blend_at = time.monotonic()
+        self._blend_rests = True
+        self._music_shown: tuple | None = None
+        self._beneath: tuple[float, Image.Image | None] = (0.0, None)  # the scene, and when it was drawn
 
     # --- lifecycle ---
     async def start(self) -> None:
@@ -217,6 +248,8 @@ class SceneRunner:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._weather_task:
+            self._weather_task.cancel()
         await self._client.aclose()
         self._music_executor.shutdown(wait=False)
         self._player.clear_scene()
@@ -225,6 +258,10 @@ class SceneRunner:
         self._notifications = manager
 
     # --- API-facing ---
+    @property
+    def content_size(self) -> tuple[int, int]:
+        return self._settings.content_size
+
     def set_scene(self, scene: Scene) -> None:
         self.scene = scene
         save_scene(scene)
@@ -235,6 +272,7 @@ class SceneRunner:
         self._last_pushed = None
         if not scene.enabled:
             self._player.clear_scene()
+            self._forget_last_scene()
 
     def say(self, text: str, clip: str = "", duration: float = 5.0, widget_id: str | None = None) -> int:
         """Make the scene's sprite(s) say `text` (speech bubble) while playing
@@ -251,7 +289,7 @@ class SceneRunner:
             if w.id in links and (not self._world_live(links[w.id])
                                   or (not widget_id and self._world_star(self.scene, links[w.id]) != w.id)):
                 continue
-            st = self._sprite_states.setdefault(w.id, _SpriteState())
+            st = self._sprite_state(w.id)
             st.say_widget = bool(widget_id)
             st.say_text = (text or "").strip()
             st.say_clip = clip or ""
@@ -265,6 +303,7 @@ class SceneRunner:
         self._last_pushed = None  # switched on again, even the same frame is new
         if not enabled:
             self._player.clear_scene()
+            self._forget_last_scene()
 
     def push_value(self, name: str, value) -> None:
         self._values[name] = value
@@ -285,6 +324,8 @@ class SceneRunner:
         return {"enabled": self.scene.enabled, "music_mode": self.music_mode(), "revision": self.scene.revision()}
 
     def status(self) -> dict:
+        planned = isinstance(self._last_pushed, ScenePlan)  # then the engine knows how it's going
+        playing = (self._player.scene_status() if planned else None) or {"sprites": {}, "worlds": {}}
         return {
             **self.summary(),
             "music_blend": round(self._music_blend, 2),
@@ -292,8 +333,25 @@ class SceneRunner:
             "weather": self._weather,
             "values": self._values,
             "sprites": {
-                wid: {"clip": st.clip, "saying": st.say_until > time.monotonic(), "phase": st.phase}
+                wid: {"clip": st.clip, "saying": st.say_until > time.monotonic(), "phase": st.phase, **playing["sprites"].get(wid, {})}
                 for wid, st in self._sprite_states.items()
+            },
+            "worlds": playing["worlds"] if planned else
+            {wid: self._world_status(st) for wid, st in self._world_states.items()},
+        }
+
+    @staticmethod
+    def _world_status(st: dict) -> dict:
+        """What's going on in a world right now (for the UI, bots and tests)."""
+        minutes, amb = int(st.get("hour", 0.0) * 60 + 1e-6), st.get("amb")
+        return {
+            "time": f"{minutes // 60 % 24:02d}:{minutes % 60:02d}",
+            "phase": amb.phase if amb else None,
+            "weather": amb.weather if amb else None,
+            "npcs": {
+                nid: {"x": round(b.x), "y": round(b.y), "moving": b.moving, "inside": b.inside,
+                      "arrived": b.arrived, "spot": b.stop.split("/", 1)[1].rsplit("/", 1)[0] if b.stop else None}
+                for nid, b in st["npcs"].items()
             },
         }
 
@@ -304,20 +362,24 @@ class SceneRunner:
         while True:
             try:
                 if self.scene.enabled:
-                    await self._maybe_refresh_weather()
-                    if not self.scene.enabled:
-                        continue  # switched off while waiting
+                    self._maybe_refresh_weather()
                     self._update_signals()
                     t0 = time.perf_counter()
-                    frame = self._composite()
+                    plan = self._plan()
+                    frame = plan or self._composite()
                     perf.composite.add((time.perf_counter() - t0) * 1000.0)
-                    # Only push a frame that actually changed: a static view
-                    # costs the matrix nothing, and the player keeps the last one.
-                    data = frame.tobytes()
+                    # Only push what actually changed: a static view costs the
+                    # matrix nothing, and the player keeps the last one.
+                    data = plan or frame.tobytes()
                     if data != self._last_pushed:
                         self._last_pushed = data
                         self._player.set_scene(frame)
+                        if plan and plan.complete:
+                            self._keep_for_next_start(plan)
                     now = time.monotonic()
+                    if self._keep_at and now >= self._keep_at:
+                        self._keep_at = None
+                        await asyncio.to_thread(self._write_last_scene, self._at_rest)
                     if now - log_at >= 30.0:  # periodic load line in the terminal
                         log_at = now
                         c = perf.composite.stats()
@@ -346,21 +408,31 @@ class SceneRunner:
                 log.exception("scene tick failed")
                 await asyncio.sleep(1.0)
 
-    async def _maybe_refresh_weather(self) -> None:
-        if not any(w.type == "weather" for w in self.scene.widgets):
+    def _maybe_refresh_weather(self) -> None:
+        """Start a weather fetch when one is due. It runs beside the render loop,
+        never inside it: a slow or dead connection must not stall the panel."""
+        if not any(
+            w.type == "weather" or (w.type == "world" and (w.config or {}).get("weather") == "real")
+            for w in self.scene.widgets
+        ):
             return
-        if self._weather and time.monotonic() - self._weather_at < _WEATHER_TTL:
+        now = time.monotonic()
+        if now < self._weather_next or (self._weather_task and not self._weather_task.done()):
             return
         lat, lon = self._settings.weather_lat, self._settings.weather_lon
         if not lat and not lon:
             return
+        self._weather_next = now + _WEATHER_RETRY  # until it succeeds
+        self._weather_task = asyncio.create_task(self._fetch_weather(lat, lon), name="weather")
+
+    async def _fetch_weather(self, lat: float, lon: float) -> None:
         try:
             resp = await self._client.get(
                 _OPEN_METEO,
                 params={
                     "latitude": lat,
                     "longitude": lon,
-                    "current": "temperature_2m",
+                    "current": "temperature_2m,weather_code",
                     "temperature_unit": self._settings.weather_unit,
                 },
             )
@@ -369,8 +441,9 @@ class SceneRunner:
             self._weather = {
                 "temp": cur.get("temperature_2m", 0),
                 "unit": "F" if self._settings.weather_unit == "fahrenheit" else "C",
+                "code": cur.get("weather_code"),
             }
-            self._weather_at = time.monotonic()
+            self._weather_next = time.monotonic() + _WEATHER_TTL
         except (httpx.HTTPError, ValueError) as exc:
             log.debug("weather fetch failed: %s", exc)
 
@@ -378,9 +451,50 @@ class SceneRunner:
     def _tick_interval(self) -> float:
         """Seconds until the next tick: the fastest active animation frame,
         clamped to the fps cap; the idle interval when nothing is animating."""
+        idle = _PLAN_INTERVAL if isinstance(self._last_pushed, ScenePlan) else self._idle_interval
         if self._min_frame_ms:
-            return max(1.0 / self._max_fps, self._min_frame_ms / 1000.0)
-        return self._idle_interval
+            return min(idle, max(1.0 / self._max_fps, self._min_frame_ms / 1000.0))
+        return idle
+
+    def _plan(self) -> ScenePlan | None:
+        """What the engine has to know to play the scene by itself. None if it has to be
+        drawn here: without the engine, or when there's something it can't do."""
+        if not self._player.plays_scenes():
+            return None
+        self._min_frame_ms = None
+        problem = plan = None
+        try:
+            plan = self._planner.plan(self.scene)
+        except TooBig:
+            problem = "the scene is too big"
+        except Exception as exc:
+            log.debug("can't describe the scene", exc_info=True)
+            problem = f"{type(exc).__name__}: {exc}"
+        if problem != self._plan_problem:
+            self._plan_problem = problem
+            if problem:
+                log.warning("the engine can't play this scene, so it's drawn here: %s", problem)
+        return plan
+
+    def _keep_for_next_start(self, plan: ScenePlan) -> None:
+        rest = plan.at_rest()
+        if rest != self._at_rest:
+            self._at_rest, self._keep_at = rest, time.monotonic() + _LAST_SCENE_AFTER
+
+    def _write_last_scene(self, plan: ScenePlan) -> None:
+        line, parts = plan.message()
+        if sum(p.size for p in parts) > _LAST_SCENE_BYTES:
+            LAST_SCENE.unlink(missing_ok=True)
+            return
+        data = line + b"".join(p.pixels() for p in parts)
+        if not LAST_SCENE.exists() or LAST_SCENE.read_bytes() != data:
+            storage.save(LAST_SCENE, data)
+        if not self.scene.enabled:  # switched off meanwhile
+            LAST_SCENE.unlink(missing_ok=True)
+
+    def _forget_last_scene(self) -> None:
+        self._at_rest = self._keep_at = None
+        LAST_SCENE.unlink(missing_ok=True)
 
     def _composite(self) -> Image.Image:
         self._min_frame_ms = None
@@ -409,7 +523,7 @@ class SceneRunner:
                 # NPCs: only the world's star talks, and music mode always hides the world.
                 (not music_up and self._world_live(links[w.id]) and self._world_star(self.scene, links[w.id]) == w.id)
                 if w.id in links else
-                not (music_up and str(({**_DEFAULT_PRESENCE, **((w.config or {}).get("presence") or {})}).get("music", "events")) == "hide")
+                not (music_up and str(self._presence_cfg(w.config or {})["music"]) == "hide")
             )
             for w in self.scene.widgets
         )
@@ -419,9 +533,16 @@ class SceneRunner:
         if self._notifications is not None:
             self._notifications.set_banner_suppressed(on)
 
+    def _sprite_state(self, widget_id: str) -> _SpriteState:
+        return self._sprite_states.setdefault(widget_id, _SpriteState())
+
     @staticmethod
     def _bubble_cfg(cfg: dict) -> dict:
         return {**_DEFAULT_BUBBLE, **(cfg.get("bubble") or {})}
+
+    @staticmethod
+    def _presence_cfg(cfg: dict) -> dict:
+        return {**_DEFAULT_PRESENCE, **(cfg.get("presence") or {})}
 
     @staticmethod
     def _widget_triggers(sp, cfg: dict) -> list:
@@ -449,44 +570,15 @@ class SceneRunner:
         `at_ms` overrides the animation clock so a whole loop can be rendered.
         `music_preview` forces the music-mode view (editor design aid)."""
         cw, ch = self._settings.content_size
-        base = self._background(scene.background, cw, ch, at_ms)
-        ctx = {"weather": self._weather, "values": self._values}
-        # Music mode: step the crossfade first so we know whether the music view
-        # is up; sprites set to ride on top of it are drawn after it instead of
-        # fading out with the scene.
-        info = None
-        try:
-            info = self._music_blend_step(scene, at_ms, music_preview)
-        except Exception:
-            log.debug("music mode step failed", exc_info=True)
-        music_up = bool(info and info["blend"] > 0)
-        on_top: list = []
-        links = self._npc_links(scene)
-        for widget in scene.widgets:
-            if getattr(widget, "hidden", False) or widget.id in links:
-                continue  # NPCs are drawn by their world (and never ride over music mode)
-            if (
-                widget.type == "sprite" and music_up
-                and str(({**_DEFAULT_PRESENCE, **((widget.config or {}).get("presence") or {})}).get("music", "events")) != "hide"
-            ):
-                on_top.append(widget)
-                continue
-            try:
-                if widget.type == "image":
-                    self._draw_image(base, widget, at_ms)
-                elif widget.type == "music":
-                    self._draw_music(base, widget, at_ms)
-                elif widget.type == "nowplaying":
-                    self._draw_nowplaying(base, widget, cw, ch)
-                elif widget.type == "sprite":
-                    self._draw_sprite(base, widget, at_ms)
-                elif widget.type == "world":
-                    self._draw_world(base, widget, [w for w in scene.widgets if links.get(w.id) is widget], at_ms)
-                else:
-                    draw_widget(base, widget, ctx, cw, ch)
-            except Exception:
-                log.debug("widget %s draw failed", widget.id, exc_info=True)
-        if music_up:
+        widgets, on_top, npcs, info = self._arrange(scene, at_ms, music_preview)
+        live, now = at_ms is None, time.monotonic()
+        if live and info and info["blend"] >= 1 and self._beneath[1] and now - self._beneath[0] < _UNSEEN_EVERY:
+            base = self._beneath[1]  # nobody sees it, so it only has to keep going
+        else:
+            base = self._draw_widgets(scene, widgets, npcs, cw, ch, at_ms)
+            if live:
+                self._beneath = (now, base)
+        if info:
             try:
                 base = self._music_compose(base, info)
             except Exception:
@@ -498,133 +590,231 @@ class SceneRunner:
                     log.debug("widget %s draw failed", widget.id, exc_info=True)
         return base
 
+    def _draw_widgets(self, scene: Scene, widgets: list, npcs: dict, cw: int, ch: int, at_ms) -> Image.Image:
+        """The scene itself, without the music view and what's on top of that."""
+        base = self._background(scene.background, cw, ch, at_ms)
+        ctx = self._context()
+        for widget in widgets:
+            try:
+                if widget.type == "image":
+                    self._draw_image(base, widget, at_ms)
+                elif widget.type == "music":
+                    self._draw_music(base, widget, at_ms)
+                elif widget.type == "nowplaying":
+                    self._draw_nowplaying(base, widget, cw, ch)
+                elif widget.type == "sprite":
+                    self._draw_sprite(base, widget, at_ms)
+                elif widget.type == "world":
+                    self._draw_world(base, widget, npcs[widget.id], at_ms)
+                else:
+                    draw_widget(base, widget, ctx, cw, ch)
+            except Exception:
+                log.debug("widget %s draw failed", widget.id, exc_info=True)
+        return base
+
+    def _context(self) -> dict:
+        """What the text widgets can show."""
+        return {"weather": self._weather, "values": self._values}
+
+    def _arrange(self, scene: Scene, at_ms=None, music_preview: bool = False):
+        """What there is to draw: (widgets, sprites on top of the music view, the NPCs
+        of each world by its widget id, the music view or None while it's not up)."""
+        # Music mode: step the crossfade first so we know whether the music view
+        # is up; sprites set to ride on top of it are drawn after it instead of
+        # fading out with the scene.
+        info = None
+        try:
+            info = self._music_blend_step(scene, at_ms, music_preview)
+        except Exception:
+            log.debug("music mode step failed", exc_info=True)
+        if info and info["blend"] <= 0:
+            info = None
+        links = self._npc_links(scene)
+        npcs: dict[str, list] = {w.id: [] for w in scene.widgets if w.type == "world"}
+        widgets, on_top = [], []
+        for widget in scene.widgets:
+            if widget.id in links:
+                npcs[links[widget.id].id].append(widget)  # drawn by their world; never ride over music mode
+            elif getattr(widget, "hidden", False):
+                continue
+            elif widget.type == "sprite" and info and str(self._presence_cfg(widget.config or {})["music"]) != "hide":
+                on_top.append(widget)
+            else:
+                widgets.append(widget)
+        return widgets, on_top, npcs, info
+
     # --- music mode: crossfade the scene into fullscreen now-playing art ---
     def _music_blend_step(self, scene: Scene, at_ms, music_preview: bool) -> dict | None:
-        """Advance the crossfade for this render and return what the compose
-        step needs (blend, track, art), or None when music mode is off."""
+        """Advance the crossfade for this render and return what's needed to show the
+        music view (blend, track, art), or None when music mode is off."""
         mm = {**default_music(), **(scene.music or {})}
-        if not mm.get("enabled") and not music_preview:
-            return None
         preview = at_ms is not None
+        if not mm.get("enabled") and not music_preview:
+            if not preview:
+                self._music_blend, self._blend_rests, self._music_shown = 0.0, True, None
+            return None
         cw, ch = self._settings.content_size
         np = self._music.now_playing() if self._music else None
-        art = self._music.art_bytes() if self._music else None
-        playing = bool(np and np.playing and art)
-        key = np.track_key if playing else None
-
+        playing = bool(np and np.playing)
+        art = self._music.art_bytes() if playing else None
+        track = (np, art, np.track_key) if art else None
         # Is the fullscreen art ready? (rendered off-loop; kicks off the render)
-        ready = False
-        if playing:
-            style = mm.get("style")
-            if style == "visualizer":
-                ready = True
-            elif style == "disc":
-                ready = self._music_disc_frame(art, cw, ch, key, at_ms) is not None
-            else:
-                ready = self._music_tile(art, cw, ch, "cover", key) is not None
-            if ready:
-                self._music_ready_key = key
-            elif self._music_ready_key == key and self._music_last_view is not None:
-                ready = True  # a cache eviction must not fade the view out
-        fps = max(1.0, float(mm.get("fps", 12) or 12))
+        ready = bool(track) and (mm.get("style") == "visualizer"
+                                 or self._music_art(mm, cw, ch, track, remember=not preview) is not None)
+        fade = mm.get("transition_ms")
+        seconds = max(0.05, float(800 if fade is None else fade) / 1000.0)
 
         if preview:
-            blend = 1.0 if (music_preview or ready) else 0.0
+            up, blend = True, 1.0 if (music_preview or ready) else 0.0
         else:
-            target = 1.0 if ready else 0.0
             now = time.monotonic()
-            dt = min(0.5, max(0.0, now - self._blend_at))
+            if ready:
+                self._music_shown = track
+            elif playing and self._music_blend > 0 and now - self._track_changed_at < _ART_PATIENCE:
+                ready = True  # the next song: this one stays until its art is there
+            track = self._music_shown  # also while it fades out
+            up, target = ready, 1.0 if ready else 0.0
+            # It may be a while since the last frame if nothing moved: start with a step,
+            # not with a jump.
+            dt = 1 / 60 if self._blend_rests else min(0.5, max(0.0, now - self._blend_at))
             self._blend_at = now
-            step = dt / max(0.05, float(mm.get("transition_ms", 800) or 800) / 1000.0)
+            step = dt / seconds
             delta = max(-step, min(step, target - self._music_blend))
-            self._music_blend = max(0.0, min(1.0, self._music_blend + delta))
-            blend = self._music_blend
-            if blend != target:
-                self._note_anim(1000.0 / max(fps, 20.0), 0)  # keep the crossfade smooth
-            if blend > 0:
-                self._note_anim(1000.0 / fps, 0)  # waveform / marquee / visualizer liveness
-        return {"blend": blend, "mm": mm, "np": np if playing else None, "art": art if playing else None,
-                "key": key, "cw": cw, "ch": ch, "at_ms": at_ms}
+            self._music_blend = blend = max(0.0, min(1.0, self._music_blend + delta))
+            self._blend_rests = blend == target
+            if blend <= 0:
+                self._music_shown = None
+        return {"blend": blend, "up": up, "seconds": seconds, "mm": mm, "track": track, "cw": cw, "ch": ch, "at_ms": at_ms}
+
+    def _music_art(self, mm: dict, cw: int, ch: int, track: tuple, remember: bool = False) -> tuple | None:
+        """The fullscreen art of a track (np, art, key) as (name, images, durations, total
+        ms), or None until it's ready. When it drops out of the cache, or another style is
+        picked, what was there before stays meanwhile: that must not fade the view out."""
+        _, art, key = track
+        if mm.get("style") == "disc":
+            clip = self._music_disc(art, cw, ch, key)
+        else:
+            tile = self._music_tile(art, cw, ch, "cover", key)
+            clip = ([tile], [0], 0) if tile is not None else None
+        if clip is None:
+            last = self._music_last_art
+            return last if last and last[0][0] == key and last[0][2:] == (cw, ch) else None
+        named = ((key, str(mm.get("style")), cw, ch), *clip)
+        if remember:
+            self._music_last_art = named
+        return named
 
     def _music_compose(self, base: Image.Image, info: dict) -> Image.Image:
         """Blend the music view over the composited scene by `info['blend']`."""
         blend = info["blend"]
-        if blend <= 0:
-            return base
-        view = self._music_view(info["mm"], info["cw"], info["ch"], info["np"], info["art"], info["key"], info["at_ms"])
+        if info["at_ms"] is None:
+            # How often the waveform, the marquee and the visualizer move on. The
+            # crossfade has to be smooth whatever that is.
+            fps = self._music_fps(info["mm"])
+            self._note_anim(1000.0 / (fps if blend >= 1 else max(fps, 20.0)), 0)
+        view = self._music_view(info["mm"], info["cw"], info["ch"], info["track"], info["at_ms"])
         if blend >= 1:
             return view
         return Image.blend(base.convert("RGB"), view.convert("RGB"), blend)
 
-    def _music_view(self, mm: dict, cw: int, ch: int, np, art, key, at_ms) -> Image.Image:
+    def _music_view(self, mm: dict, cw: int, ch: int, track: tuple | None, at_ms) -> Image.Image:
         """The fullscreen music layer: album art cropped to the panel (or the
-        spinning disc), an optional dim, an optional waveform, and the title."""
+        spinning disc), an optional dim, an optional waveform, and the title. The engine
+        draws the same in native/engine/draw/src/scene/music.rs."""
         t = (at_ms / 1000.0) if at_ms is not None else time.monotonic()
-        img = None
-        style = str(mm.get("style") or "cover")
-        levels = None
-        wf = str(mm.get("waveform", "auto") or "off")
-        if wf != "off" or style == "visualizer":
-            levels = current_levels()
-            if levels is None and wf != "live":
-                levels = synth_levels(24, t)
-        if style == "visualizer":
-            img = self._visualizer(mm, cw, ch, t, levels, art, key)
-        elif art is not None:
-            if style == "disc":
-                img = self._music_disc_frame(art, cw, ch, key, at_ms)
-            else:
-                img = self._music_tile(art, cw, ch, "cover", key)
-            if img is None and self._music_last_view and self._music_last_view[0] == key:
-                img = self._music_last_view[1]  # cache hiccup: keep showing the last frame
-        if img is None:
-            # Nothing playing (editor preview): a quiet gradient + a note.
-            img = Image.new("RGB", (cw, ch), (0, 0, 0))
-            d = ImageDraw.Draw(img)
-            for yy in range(ch):
-                k = yy / max(1, ch - 1)
-                d.line([(0, yy), (cw, yy)], fill=(int(20 + 30 * k), int(18 + 20 * k), int(40 + 50 * k)))
-            font = get_font("5x7")
-            ns = max(1, min(cw, ch) // 16)
-            draw_pixel_text(img, (cw - 5 * ns) // 2, (ch - font.height * ns) // 2 - ns * 3, "♪", (220, 220, 240), ns, font)
+        levels, made_up = self._music_levels(mm)
+        if levels is None:
+            levels = synth_levels(24, t) if made_up else None
+        elif at_ms is None:
+            levels = self._ease_levels(levels, t)
+        if mm.get("style") == "visualizer":
+            img = self._visualizer(mm, cw, ch, t, levels, track)
         else:
-            img = img.convert("RGB")
-            if art is not None and style != "visualizer":
-                self._music_last_view = (key, img)
-        dim = max(0.0, min(0.8, float(mm.get("dim", 0.0) or 0.0)))
-        if dim > 0:
-            img = ImageEnhance.Brightness(img).enhance(1.0 - dim)
+            clip = self._music_art(mm, cw, ch, track) if track else None
+            img = self._clip_frame(clip[1:], at_ms).convert("RGB") if clip else self._no_track(cw, ch)
+        dim = self._music_dim(mm)
+        # Either way a copy: the art itself stays as it is.
+        img = ImageEnhance.Brightness(img).enhance(1.0 - dim) if dim > 0 else img.copy()
 
+        wave, title = self._music_layout(mm, cw, ch, track)
+        if wave and levels:
+            self._draw_waveform(img, levels, cw, *wave)
+        if title:
+            font, scale, top, lines = title
+            band = Image.new("RGBA", (cw, ch - top), (0, 0, 0, 150))
+            img.paste(band, (0, top), band)
+            for text, y, color in lines:
+                self._draw_marquee(img, text, 2, y, cw - 4, font, scale, color, t)
+        return img
+
+    @staticmethod
+    def _music_layout(mm: dict, cw: int, ch: int, track: tuple | None) -> tuple:
+        """Where things go in the music view. The waveform: (its bottom, how tall it can
+        get, colour); and below it the title: (font, scale, top, [(text, y, colour)]).
+        Either is None if it isn't there."""
+        font, scale, lines = get_font("5x7"), max(1, round(min(cw, ch) / 64)), []
+        if mm.get("title", True):
+            np = track and track[0]
+            lines = [np.title or np.album or "Now playing", np.artist] if np else ["No track", "music mode preview"]
+            lines = [line for line in lines if line]
+        row = (font.height + 1) * scale
+        bottom = ch - (len(lines) * row + 2 * scale + 1 if lines else 0)
+        title = (font, scale, bottom, [
+            (text, bottom + scale + 1 + i * row, color) for i, (text, color) in enumerate(zip(lines, _TITLE_COLORS))
+        ]) if lines else None
+        if str(mm.get("waveform", "auto") or "off") == "off" or bottom <= 0:
+            return None, title
+        height = max(0.05, min(0.9, float(mm.get("wave_height", 0.35) or 0.35)))
+        return (bottom, max(2, int(bottom * height)), hex_rgb(str(mm.get("wave_color") or "#FFFFFF"))), title
+
+    @staticmethod
+    def _music_levels(mm: dict) -> tuple[list | None, bool]:
+        """What can be heard right now, if anybody tells us, and whether to make something
+        up otherwise. Both for the waveform and the visualizer."""
+        wf = str(mm.get("waveform", "auto") or "off")
+        if wf == "off" and mm.get("style") != "visualizer":
+            return None, False
+        return current_levels(), wf != "live"
+
+    def _ease_levels(self, levels: list[float], now: float) -> list[float]:
+        """The levels come in a few times a second; this moves what's shown towards them."""
+        shown, at = self._heard
+        if len(shown) != len(levels):
+            shown = levels
+        k = min(1.0, (now - at) * _EASE)
+        shown = [a + (b - a) * k for a, b in zip(shown, levels)]
+        shown = [b if abs(b - a) < 0.004 else a for a, b in zip(shown, levels)]
+        self._heard = (shown, now)
+        return shown
+
+    @staticmethod
+    def _music_dim(mm: dict) -> float:
+        return max(0.0, min(0.8, float(mm.get("dim", 0.0) or 0.0)))
+
+    @staticmethod
+    def _music_fps(mm: dict) -> float:
+        return max(1.0, float(mm.get("fps", 12) or 12))
+
+    @staticmethod
+    def _no_track(cw: int, ch: int) -> Image.Image:
+        """Nothing playing (editor preview): a quiet gradient + a note."""
+        img = Image.new("RGB", (cw, ch), (0, 0, 0))
+        d = ImageDraw.Draw(img)
+        for yy in range(ch):
+            k = yy / max(1, ch - 1)
+            d.line([(0, yy), (cw, yy)], fill=(int(20 + 30 * k), int(18 + 20 * k), int(40 + 50 * k)))
         font = get_font("5x7")
-        tscale = max(1, round(min(cw, ch) / 64))
-        title_h = 0
-        show_title = bool(mm.get("title", True))
-        if show_title:
-            lines = 2 if (np is None or np.artist) else 1
-            title_h = lines * (font.height + 1) * tscale + 2 * tscale + 1
-
-        # Waveform bars above the title band.
-        if wf != "off" and levels:
-            self._draw_waveform(img, levels, cw, ch - title_h, mm)
-
-        if show_title:
-            band = Image.new("RGBA", (cw, title_h), (0, 0, 0, 150))
-            img.paste(band, (0, ch - title_h), band)
-            if np is None:
-                title, artist = "No track", "music mode preview"
-            else:
-                title, artist = (np.title or np.album or "Now playing"), (np.artist or "")
-            self._draw_marquee(img, title, 2, ch - title_h + tscale + 1, cw - 4, font, tscale, (255, 255, 255), t)
-            if artist and (np is None or np.artist):
-                self._draw_marquee(img, artist, 2, ch - title_h + tscale + 1 + (font.height + 1) * tscale, cw - 4, font, tscale, (200, 204, 214), t)
+        ns = max(1, min(cw, ch) // 16)
+        draw_pixel_text(img, (cw - 5 * ns) // 2, (ch - font.height * ns) // 2 - ns * 3, "♪", (220, 220, 240), ns, font)
         return img
 
     # --- visualizer (music-mode art style) ---
-    def _art_palette(self, art, key) -> tuple[tuple, tuple]:
+    def _art_palette(self, track: tuple | None) -> tuple[tuple, tuple]:
         """Two colours drawn from the album art (its average and its most
         saturated pixel), cached per track. Falls back to the board palette."""
-        if art is None or not key:
+        if not track:
             return ((255, 182, 46), (51, 214, 166))
+        _, art, key = track
         got = self._palette_cache.get(key)
         if got is not None:
             return got
@@ -648,36 +838,43 @@ class SceneRunner:
         self._palette_cache[key] = pal
         return pal
 
-    def _visualizer(self, mm, cw, ch, t, levels, art, key) -> Image.Image:
+    def _visualizer(self, mm, cw, ch, t, levels, track) -> Image.Image:
         """"gradient": a slow diagonal two-colour gradient in the album art's
         colours, breathing with the overall level and rippling per band.
         Rendered at low resolution and upscaled bilinearly (smooth + cheap on
         a Pi). `viz` selects the flavour; only "gradient" exists so far."""
-        c1, c2 = self._art_palette(art, key)
+        c1, c2 = self._art_palette(track)
         lv = levels or []
-        energy = (sum(lv) / len(lv)) if lv else 0.4
+        energy = (math.fsum(lv) / len(lv)) if lv else 0.4
         rw, rh = max(2, min(32, cw)), max(2, min(32, ch))
-        small = Image.new("RGB", (rw, rh))
-        px = small.load()
-        n = len(lv)
-        for y in range(rh):
-            for x in range(rw):
-                # Diagonal phase that drifts with time; a triangle wave so the
-                # blend loops smoothly c1 -> c2 -> c1.
-                k = ((x / rw) * 0.7 + (y / rh) * 0.5 + t * 0.12) % 1.0
-                m = 1.0 - abs(2.0 * k - 1.0)
-                # Band ripple: the column's level lifts brightness a little.
-                band = lv[int(x / rw * n)] if n else 0.0
-                bright = 0.45 + 0.4 * energy + 0.25 * band
-                bright *= 0.85 + 0.15 * math.sin(t * 2.0 + y * 0.3)
-                r = c1[0] * (1 - m) + c2[0] * m
-                g = c1[1] * (1 - m) + c2[1] * m
-                b = c1[2] * (1 - m) + c2[2] * m
-                px[x, y] = (
-                    max(0, min(255, int(r * bright))),
-                    max(0, min(255, int(g * bright))),
-                    max(0, min(255, int(b * bright))),
-                )
+        # Every pixel is colour(diagonal) x level(column) x wobble(row), so work out
+        # those few values here and let Pillow multiply them out over the picture.
+        # `ramp` holds each pixel's place on the diagonal; only its palette moves.
+        ramp = self._viz_ramps.get((rw, rh))
+        if ramp is None:
+            ramp = self._viz_ramps[(rw, rh)] = Image.frombytes(
+                "P", (rw, rh),
+                bytes(int(((x / rw) * 0.7 + (y / rh) * 0.5) * 256) % 256 for y in range(rh) for x in range(rw)),
+            )
+        palette = []
+        for i in range(256):
+            # Drifts with time; a triangle wave so the blend loops smoothly
+            # c1 -> c2 -> c1.
+            m = 1.0 - abs(2.0 * ((i / 256 + t * 0.12) % 1.0) - 1.0)
+            palette += [round(a + (b - a) * m) for a, b in zip(c1, c2)]
+        ramp.putpalette(palette)
+        # The column's level lifts brightness a little.
+        n, base = len(lv), 0.45 + 0.4 * energy
+        columns = [base + (0.25 * lv[int(x / rw * n)] if n else 0.0) for x in range(rw)]
+        rows = [0.85 + 0.15 * math.sin(t * 2.0 + y * 0.3) for y in range(rh)]
+        peak = max(1.0, max(columns))  # a loud moment goes past full brightness
+        light = ImageChops.multiply(
+            Image.frombytes("L", (rw, 1), bytes(round(255 * c / peak) for c in columns)).resize((rw, rh), Image.NEAREST),
+            Image.frombytes("L", (1, rh), bytes(round(255 * r) for r in rows)).resize((rw, rh), Image.NEAREST),
+        )
+        small = ImageChops.multiply(ramp.convert("RGB"), Image.merge("RGB", (light,) * 3))
+        if peak > 1.0:
+            small = small.point([min(255, round(v * peak)) for v in range(256)] * 3)
         return small.resize((cw, ch), Image.BILINEAR)
 
     def _marquee_mask(self, text, font, scale) -> Image.Image:
@@ -709,7 +906,7 @@ class SceneRunner:
         colour = Image.new("RGB", mask.size, color)
         img.paste(colour, (x, y), mask)
 
-    def _draw_waveform(self, img, levels, cw: int, bottom: int, mm: dict) -> None:
+    def _draw_waveform(self, img, levels, cw: int, bottom: int, tall: int, color) -> None:
         n = max(4, min(len(levels), cw // 2))
         # Resample the bands to n bars.
         bars = []
@@ -718,54 +915,96 @@ class SceneRunner:
             b = (i + 1) * len(levels) / n
             lo, hi = int(a), max(int(a) + 1, int(b))
             seg = levels[lo:hi] or [0.0]
-            bars.append(sum(seg) / len(seg))
-        max_h = max(2, int(bottom * max(0.05, min(0.9, float(mm.get("wave_height", 0.35) or 0.35)))))
-        colour = hex_rgb(str(mm.get("wave_color", "#FFFFFF") or "#FFFFFF"))
+            bars.append(math.fsum(seg) / len(seg))
         layer = Image.new("RGBA", (cw, bottom), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         bw = cw / n
         for i, v in enumerate(bars):
-            h = max(1, int(round(v * max_h)))
+            h = max(1, int(round(v * tall)))
             x0 = int(round(i * bw))
             x1 = max(x0, int(round((i + 1) * bw)) - 2)
-            d.rectangle([x0, bottom - h, x1, bottom - 1], fill=colour + (215,))
+            d.rectangle([x0, bottom - h, x1, bottom - 1], fill=(*color, 215))
         img.paste(layer, (0, 0), layer)
 
     def render_animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
         """Render one full animation loop of the scene as a list of Frames (for a
         natively-playing animated-GIF preview). Returns a single frame if nothing
         in the scene animates."""
+        return list(self._animation(scene, max_frames, max_ms, music_preview))
+
+    async def render_animation_live(self, scene: Scene, music_preview: bool = False):
+        """The same, for use while the panel is running: a preview is up to 60
+        frames, so give the display loop a turn after each one. Rendering them
+        in one go froze the panel for as long as the preview took. Waits for the
+        map first: the editor asks once, so a preview without it would stay."""
+        await self.maps_ready(scene)
+        frames = []
+        for frame in self._animation(scene, music_preview=music_preview):
+            frames.append(frame)
+            await asyncio.sleep(0)
+        return frames
+
+    async def maps_ready(self, scene: Scene) -> None:
+        """Waits until the maps in the scene are rendered."""
+        for w in scene.widgets:
+            world = self._worlds.get((w.config or {}).get("world_id")) if self._worlds and w.type == "world" else None
+            if world and not self._world_renderer.ready(world):
+                await asyncio.to_thread(self._world_renderer.wait)
+
+    async def art_ready(self, scene: Scene, music_preview: bool = False) -> None:
+        """Waits for the album art, if the music view would be up with it. Not forever: on a
+        Pi the spinning disc can take a while."""
+        try:
+            info = self._music_blend_step(scene, 0, music_preview)
+        except Exception:
+            return  # settings that make no sense: there won't be a music view
+        if info and info["track"] and info["mm"].get("style") != "visualizer":
+            if not self._music_art(info["mm"], info["cw"], info["ch"], info["track"]):
+                queue = self._music_executor.submit(lambda: None)
+                await asyncio.wait([asyncio.wrap_future(queue)], timeout=2.0)
+
+    def _animation(self, scene: Scene, max_frames: int = 60, max_ms: int = 6000, music_preview: bool = False):
         self._anim_total = 0
         self._min_frame_ms = None
         first = self.render(scene, at_ms=0, music_preview=music_preview)  # probe: fills caches + animation stats
         if music_preview and (scene.music or {}).get("waveform", "auto") != "off":
             self._note_anim(100.0, 2000)  # animate the synthesized waveform in the preview
+        # Read the animation stats before the first yield: the live loop shares them.
         if not self._anim_total or not self._min_frame_ms:
-            return [Frame(first)]
+            yield Frame(first)
+            return
         period = min(self._anim_total, max_ms)
         # honor native frame duration, but cap the frame count for a light preview
         step = max(self._min_frame_ms, 30.0, period / max_frames)
         n = max(1, min(max_frames, round(period / step)))
         step = period / n
-        return [Frame(self.render(scene, at_ms=round(i * step), music_preview=music_preview), round(step)) for i in range(n)]
+        yield Frame(first, round(step))
+        for i in range(1, n):
+            yield Frame(self.render(scene, at_ms=round(i * step), music_preview=music_preview), round(step))
 
     def _background(self, bg, cw: int, ch: int, at_ms=None) -> Image.Image:
         if bg.type == "color":
             return Image.new("RGB", (cw, ch), hex_rgb(bg.color))
         if bg.type == "media" and bg.media_id:
             opts = RenderOptions(cw, ch, fit=bg.fit)
-            frame = self._media_frame(bg.media_id, opts, (bg.media_id, cw, ch, bg.fit, "bg"), at_ms)
-            if frame is not None:
-                return frame.copy()
+            clip = self._media_clip(bg.media_id, opts, (bg.media_id, cw, ch, bg.fit, "bg"))
+            if clip:
+                return self._clip_frame(clip, at_ms).copy()
         return Image.new("RGB", (cw, ch), (0, 0, 0))
 
     def _draw_image(self, base: Image.Image, widget, at_ms=None) -> None:
+        clip = self._image_clip(widget)
+        if clip:
+            base.paste(self._clip_frame(clip, at_ms), (int(widget.x), int(widget.y)))
+
+    def _image_clip(self, widget) -> tuple | None:
+        """An image widget's picture or animation, ready to paste (see _media_clip)."""
         cfg = widget.config
         mid = cfg.get("media_id")
         w = int(cfg.get("w") or 0)
         h = int(cfg.get("h") or 0)
         if not mid or w <= 0 or h <= 0:
-            return
+            return None
         fit = cfg.get("fit", "cover")
         if fit in ("center", "integer"):
             # Viewport mode: the box is a fixed window into the image at a locked
@@ -793,9 +1032,7 @@ class SceneRunner:
                 nearest=bool(cfg.get("nearest", False)),
                 window=cfg.get("window"),
             ).to_options(w, h)
-        frame = self._media_frame(mid, opts, (mid, w, h, _opts_key(cfg)), at_ms)
-        if frame is not None:
-            base.paste(frame, (int(widget.x), int(widget.y)))
+        return self._media_clip(mid, opts, (mid, w, h, _opts_key(cfg)))
 
     def _draw_music(self, base: Image.Image, widget, at_ms=None) -> None:
         """Current track's album art as a placeable, resizable tile — either a
@@ -806,51 +1043,51 @@ class SceneRunner:
         if w <= 0 or h <= 0:
             return
         x, y = int(widget.x), int(widget.y)
-        disc = bool(cfg.get("disc"))
-
-        np = self._music.now_playing() if self._music else None
-        art = self._music.art_bytes() if self._music else None
-        playing = bool(np and np.playing)
-
-        if art and playing:
-            if disc:
-                frame = self._music_disc_frame(art, w, h, np.track_key, at_ms)
-                if frame is not None:
-                    base.paste(frame, (x, y), self._disc_paste_mask(w, h))
-                    return
-            else:
-                frame = self._music_tile(art, w, h, cfg.get("fit", "cover"), np.track_key)
-                if frame is not None:
-                    base.paste(frame, (x, y))
-                    return
+        clip = self._music_clip(widget)
+        if clip:
+            images, durations, mask = clip
+            base.paste(self._clip_frame((images, durations, sum(durations) or 100), at_ms), (x, y), mask)
+            return
 
         # Player preview: a note on a dark tile (or dark disc) when idle, so the
         # widget stays visible and its layout is previewable.
-        if disc:
-            base.paste(Image.new("RGB", (w, h), (24, 24, 30)), (x, y), self._disc_paste_mask(w, h))
-        else:
-            base.paste(Image.new("RGB", (w, h), (24, 24, 30)), (x, y))
+        tile = Image.new("RGB", (w, h), (24, 24, 30))
+        base.paste(tile, (x, y), self._disc_paste_mask(w, h) if cfg.get("disc") else None)
         font = widget_font(widget)
         nscale = max(1, min(w, h) // 12)
         nw, nh = 5 * nscale, font.height * nscale
         draw_pixel_text(base, x + (w - nw) // 2, y + (h - nh) // 2, "♪", (96, 96, 120), nscale, font)
 
+    def _music_clip(self, widget) -> tuple | None:
+        """The current track's art for a music widget: (images, durations, mask or None).
+        None while nothing plays or it isn't ready."""
+        cfg = widget.config
+        w, h = int(cfg.get("w") or 0), int(cfg.get("h") or 0)
+        np = self._music.now_playing() if self._music else None
+        art = self._music.art_bytes() if self._music else None
+        if w <= 0 or h <= 0 or not art or not (np and np.playing):
+            return None
+        if cfg.get("disc"):
+            disc = self._music_disc(art, w, h, np.track_key)
+            return (*disc[:2], self._disc_paste_mask(w, h)) if disc else None
+        tile = self._music_tile(art, w, h, cfg.get("fit", "cover"), np.track_key)
+        return ([tile], [0], None) if tile is not None else None
+
     def _draw_nowplaying(self, base: Image.Image, widget, cw=None, ch=None) -> None:
         """Current track as boxed text — title first, artist below (each wraps)."""
-        np = self._music.now_playing() if self._music else None
-        playing = bool(np and np.playing)
         font = widget_font(widget)
         scale = scale_for(widget.size, font)
-        if playing:
-            parts = [np.title or np.album or "—"]
-            if widget.config.get("show_artist", True) and np.artist:
-                parts.append(np.artist)
-            text = "\n".join(parts)
-        else:
-            text = "No track"
+        text = self._nowplaying_text(widget)
         w, h = box_for(widget, cw, ch)
         draw_boxed_text(base, int(widget.x), int(widget.y), w, h, text,
                         hex_rgb(widget.color), font, scale, widget.align)
+
+    def _nowplaying_text(self, widget) -> str:
+        np = self._music.now_playing() if self._music else None
+        if not (np and np.playing):
+            return "No track"
+        artist = np.artist if widget.config.get("show_artist", True) else None
+        return "\n".join([np.title or np.album or "—", *([artist] if artist else [])])
 
     # --- sprites (the assistant) ---
     def _note_anim(self, frame_ms: float, total_ms: float) -> None:
@@ -959,6 +1196,12 @@ class SceneRunner:
             return say_clip, (state.say_text if bubbles else ""), "say"
         return idle, "", None
 
+    def _clip_after_talking(self, sp, cfg: dict) -> str:
+        """What a sprite does once it has said everything and the bubble is still up."""
+        np = self._music.now_playing() if self._music else None
+        music_clip = next((t.clip for t in self._widget_triggers(sp, cfg) if t.event == "music" and t.clip), "")
+        return music_clip if (np and np.playing and music_clip) else self._widget_idle(sp, cfg)
+
     # --- worlds: a tilemap that sprite widgets live on as NPCs ---
     @staticmethod
     def _npc_links(scene: Scene) -> dict:
@@ -997,7 +1240,7 @@ class SceneRunner:
 
     def _draw_world(self, base: Image.Image, widget, npcs: list, at_ms=None) -> None:
         """Map layers below → NPCs (top-down: sorted by foot y) → layers above →
-        speech bubbles, through a camera that follows the star."""
+        weather and light → speech bubbles, through a camera that follows the star."""
         cfg = widget.config or {}
         world = self._worlds.get(cfg.get("world_id")) if self._worlds else None
         if world is None or self._world_renderer is None:
@@ -1012,29 +1255,46 @@ class SceneRunner:
         preview = at_ms is not None
         now = time.monotonic()
         key = (world.id, world.version, tuple((n.id, str((n.config or {}).get("spawn") or "")) for n in npcs))
+        hour = amb_mod.world_hour(cfg, now)
+        amb = amb_mod.ambience(cfg, hour, getattr(self._settings, "weather_lat", 0.0) or 0.0,
+                               getattr(self._settings, "weather_lon", 0.0) or 0.0, (self._weather or {}).get("code"))
         st = None if preview else self._world_states.get(widget.id)
         if st is None or st["key"] != key:
             grid = Grid(world.data)
-            st = {"key": key, "grid": grid, "camera": Camera(), "last": now, "rng": random.Random(),
-                  "npcs": {n.id: spawn_npc(grid, world.data, str((n.config or {}).get("spawn") or "")) for n in npcs}}
+            st = {"key": key, "grid": grid, "camera": Camera(), "last": now, "rng": random.Random(), "npcs": {}}
+            for n in npcs:
+                ncfg = n.config or {}
+                st["npcs"][n.id] = place_npc(grid, world.data, str(ncfg.get("spawn") or ""), ncfg.get("brain"),
+                                             hour, list(st["npcs"].values()))
             if not preview:
                 self._world_states[widget.id] = st
         grid = st["grid"]
         dt = 0.0 if preview else now - st["last"]
-        st["last"] = now
+        if st.get("still"):
+            # Nothing moved, so the last frame may be a while ago. Whoever starts to move
+            # now does so with a step, not with a jump.
+            dt = min(dt, 1 / 60)
+        st["last"], st["hour"], st["amb"] = now, hour, amb
 
         sprites = {n.id: self._sprites.get((n.config or {}).get("sprite_id")) if self._sprites else None for n in npcs}
+        star = self._world_star(Scene(widgets=npcs), widget)  # npcs are this world's visible NPCs
         moving = False
+        speaking, at_stop = set(), {}
         if not preview:
+            bodies = list(st["npcs"].values())
             for n in npcs:
                 ncfg, sp, body = n.config or {}, sprites[n.id], st["npcs"][n.id]
                 event = None
                 if sp is not None:
-                    state = self._sprite_states.setdefault(n.id, _SpriteState())
+                    state = self._sprite_state(n.id)
                     event = self._sprite_intent(sp, ncfg, state, now, False)[2]
-                step_npc(body, grid, ncfg.get("brain") or {}, dt, now, st["rng"],
-                         event in ("say", "notification", "track", "music"))
+                    if self._npc_talks(n.id, star, now) and (event in ("say", "notification", "track") or state.bubble_text):
+                        speaking.add(n.id)
+                at_stop[n.id] = step_life(body, grid, world.data, ncfg.get("brain"), hour, dt, now, st["rng"],
+                                          event in ("say", "notification", "track", "music"), bodies)
                 moving = moving or body.moving or body.vy != 0
+        # Indoors = not drawn, unless it has something to say: then it steps out to say it.
+        npcs = [n for n in npcs if n.id in speaking or not st["npcs"][n.id].inside]
 
         def box_of(n):
             sp = sprites[n.id]
@@ -1042,21 +1302,36 @@ class SceneRunner:
             bw, bh = sp.box if sp else (16, 16)
             return bw * scale, bh * scale
 
-        star = self._world_star(Scene(widgets=npcs), widget)  # npcs are this world's visible NPCs
-        if star in st["npcs"]:
+        shots = [world.data["shots"][k] for k in sorted(world.data.get("shots") or {})]
+        smoothing = float(cfg.get("smoothing", 0.15) or 0.15)
+        out_and_about = any(n.id == star for n in npcs)
+        touring = shots and star not in speaking and (str(cfg.get("camera") or "star") == "tour" or (star and not out_and_about))
+        if touring:  # nobody to follow (or asked to): drift around the map's camera shots
+            # ...and to whoever is up and about, so a night watch gets seen.
+            stops = shots + [(b.x, b.y - 6) for b in st["npcs"].values() if not b.inside]
+            focus = tuple(random.Random(int(now / _TOUR_SECONDS)).choice(stops))
+            smoothing = min(smoothing, 0.05)
+        elif star in st["npcs"]:
             body = st["npcs"][star]
-            focus = (body.x, body.y - box_of(next(n for n in npcs if n.id == star))[1] / 2)
-        elif world.data.get("shots"):
+            focus = (body.x, body.y - (box_of(next(n for n in npcs if n.id == star))[1] / 2 if out_and_about else 0))
+        elif shots:
             focus = tuple(next(iter(world.data["shots"].values())))
         else:
             focus = (vw / 2, vh / 2)
-        cx, cy = step_camera(st["camera"], focus, vw, vh, grid, dt, float(cfg.get("smoothing", 0.15) or 0.15))
-        if not preview and (moving or (cx, cy) != st.get("cam_last")):
+        cx, cy = step_camera(st["camera"], focus, vw, vh, grid, dt, smoothing)
+        st["still"] = not moving and st["camera"].rests and dt > 0  # the first frame can't tell
+        if not preview and not st["still"]:
             self._note_anim(33.0, 0)  # smooth motion while anything (or the camera) moves
-        st["cam_last"] = (cx, cy)
+        if amb:
+            falling = amb_mod.weather_frame_ms(amb)
+            if falling or cfg.get("clock") == "fast":
+                self._note_anim(falling or 100.0, 0)
 
         below, above = layers
         view = crop_view(below, cx, cy, vw, vh, grid.wrap_x, grid.wrap_y)
+        lights = amb_mod.visible_lights(world.data, amb, cx, cy, vw, vh, grid) if amb else []
+        if lights:
+            amb_mod.draw_panes(view, lights, amb)
         order = sorted(npcs, key=lambda n: st["npcs"][n.id].y) if grid.view != "side" else npcs
         bubbles = []
         for n in order:
@@ -1075,10 +1350,17 @@ class SceneRunner:
                 "flip": body.facing == "left",
                 "walk_clip": self._walk_clip(sp, body, grid) if sp else None,
                 "talks": talks,
+                "stop_clip": at_stop[n.id].clip if at_stop.get(n.id) else "",
             })
             if later:
                 bubbles.append(later)
+            if n.id == star and amb and amb.dark > 0:  # the star carries a lantern, so you can always find it
+                lights.append({"x": rx, "y": ry - bh / 2, "w": 0, "h": 0, "radius": 20, "rgb": (255, 214, 150)})
         view.alpha_composite(crop_view(above, cx, cy, vw, vh, grid.wrap_x, grid.wrap_y))
+        if amb:
+            t = at_ms / 1000.0 if preview else now
+            amb_mod.draw_weather(view, amb, t, cx, cy)
+            view = amb_mod.shade(view, lights, amb, t)
         vx, vy = int(widget.x), int(widget.y)
         base.paste(view, (vx, vy), view)
         for draw in bubbles:
@@ -1090,7 +1372,7 @@ class SceneRunner:
         optionally, leaves the panel when idle and returns for events.
         `music_up`: drawing on top of the music view (presence.music != "hide").
         `npc`: drawn by a world — {"pos": (x, y) box top-left on `base`, "flip",
-        "walk_clip", "talks"}. Presence is skipped, and instead of drawing the
+        "walk_clip", "stop_clip", "talks"}. Presence is skipped, and instead of drawing the
         bubble this returns `draw(dst, ox, oy)` so the world can put it above
         its foreground layer, on the panel. Otherwise returns None."""
         cfg = widget.config or {}
@@ -1098,12 +1380,7 @@ class SceneRunner:
         x, y = (int(npc["pos"][0]), int(npc["pos"][1])) if npc else (int(widget.x), int(widget.y))
         scale = max(1, min(16, int(cfg.get("scale", 1) or 1)))
         if sp is None:
-            # Placeholder tile so an unassigned sprite widget is still visible.
-            w = int(cfg.get("w") or 16)
-            h = int(cfg.get("h") or 16)
-            base.paste(Image.new("RGB", (w, h), (24, 24, 30)), (x, y))
-            font = widget_font(widget)
-            draw_pixel_text(base, x + max(0, (w - 5) // 2), y + max(0, (h - font.height) // 2), "?", (96, 96, 120), 1, font)
+            self._draw_missing_sprite(base, widget, x, y)
             return
         flip = bool(cfg.get("flip")) ^ bool(npc and npc.get("flip"))
         frames = self._sprite_renderer.frames(sp, scale, flip)
@@ -1113,7 +1390,7 @@ class SceneRunner:
         preview = at_ms is not None
         now = time.monotonic()
         # Previews (editor / thumbnails) must not disturb the live clip timing.
-        state = _SpriteState() if preview else self._sprite_states.setdefault(widget.id, _SpriteState())
+        state = _SpriteState() if preview else self._sprite_state(widget.id)
         clip_name, bubble_text, event = self._sprite_intent(sp, cfg, state, now, preview)
         if npc and not npc.get("talks"):
             bubble_text = ""  # only the world's star (or a say aimed at this NPC) talks
@@ -1123,7 +1400,7 @@ class SceneRunner:
         bw, bh = bw * scale, bh * scale
 
         # --- presence: leave when idle, come back for events ---
-        pres = {**_DEFAULT_PRESENCE, **(cfg.get("presence") or {})}
+        pres = self._presence_cfg(cfg)
         wake = set(pres.get("wake_on") or [])
         active = bool(bubble_text) or bool(state.pending_text) or (event is not None and event in wake)
         # On the music layer in "events" mode the sprite behaves as
@@ -1225,16 +1502,18 @@ class SceneRunner:
                     if reveal < visible_chars(bubble_text):
                         self._note_anim(1000.0 / cps, 0)  # tick per character
                     elif event in (None, "say", "notification"):
-                        np = self._music.now_playing() if self._music else None
-                        music_clip = next((t.clip for t in self._widget_triggers(sp, cfg) if t.event == "music" and t.clip), "")
-                        clip_name = music_clip if (np and np.playing and music_clip) else self._widget_idle(sp, cfg)
+                        clip_name = self._clip_after_talking(sp, cfg)
 
         if npc and npc.get("walk_clip") and event in (None, "value", "time"):
             clip_name = npc["walk_clip"]
+        elif npc and npc.get("stop_clip") and event is None:
+            clip_name = npc["stop_clip"]
         clip_name, clip = sp.clip_or_fallback(clip_name)
         if clip_name != state.clip:
             if not preview:
-                log.info("sprite %s: %s -> %s (%s)", widget.id[:8], state.clip or "-", clip_name, event or "idle")
+                # NPCs change clip every few seconds, day and night: keep that out of the journal.
+                log.log(logging.DEBUG if npc else logging.INFO,
+                        "sprite %s: %s -> %s (%s)", widget.id[:8], state.clip or "-", clip_name, event or "idle")
             state.clip = clip_name
             state.clip_started = now  # a new clip starts from its first frame
 
@@ -1279,6 +1558,15 @@ class SceneRunner:
                 return draw
             draw(base)
         return None
+
+    @staticmethod
+    def _draw_missing_sprite(base: Image.Image, widget, x: int, y: int) -> None:
+        """Placeholder tile so an unassigned sprite widget is still visible."""
+        cfg = widget.config or {}
+        w, h = int(cfg.get("w") or 16), int(cfg.get("h") or 16)
+        base.paste(Image.new("RGB", (w, h), (24, 24, 30)), (x, y))
+        font = widget_font(widget)
+        draw_pixel_text(base, x + max(0, (w - 5) // 2), y + max(0, (h - font.height) // 2), "?", (96, 96, 120), 1, font)
 
     def _submit_music_render(self, key, fn) -> None:
         """Rasterise album art in the background so the composite loop never
@@ -1334,9 +1622,9 @@ class SceneRunner:
         durations = [f.duration_ms for f in frames]
         return (images, durations, sum(durations) or 100)
 
-    def _music_disc_frame(self, art: bytes, w: int, h: int, track_key, at_ms=None):
-        """Current frame of the spinning-disc album art (animates by wall-clock).
-        Rendered off-loop; returns None (draw the placeholder) until it's ready."""
+    def _music_disc(self, art: bytes, w: int, h: int, track_key) -> tuple | None:
+        """The album art as a spinning disc (see _media_clip). Rendered off-loop;
+        returns None (draw the placeholder) until it's ready."""
         key = (track_key, w, h, "disc")
         with self._music_lock:
             cached = self._music_cache.get(key)
@@ -1344,21 +1632,7 @@ class SceneRunner:
                 self._music_cache[key] = self._music_cache.pop(key)  # LRU touch
         if cached is None:
             self._submit_music_render(key, lambda: self._render_disc(art, w, h))
-            return None
-        images, durations, total = cached
-        if len(images) <= 1:
-            return images[0] if images else None
-        positive = [d for d in durations if d and d > 0]
-        mn = min(positive) if positive else 100
-        self._min_frame_ms = mn if self._min_frame_ms is None else min(self._min_frame_ms, mn)
-        self._anim_total = max(self._anim_total, total)
-        t = (at_ms if at_ms is not None else time.monotonic() * 1000) % total
-        acc = 0
-        for i, d in enumerate(durations):
-            acc += d
-            if t < acc:
-                return images[i]
-        return images[-1]
+        return cached
 
     def _disc_paste_mask(self, w: int, h: int) -> Image.Image:
         """Circular alpha mask (with a centre spindle hole) so a disc widget
@@ -1406,16 +1680,16 @@ class SceneRunner:
             self._source_cache[ck] = cached
         return cached
 
-    def _media_frame(self, media_id: str, opts: RenderOptions, key: tuple, at_ms=None):
-        """Current frame (animation cycles by wall-clock, or `at_ms` when given) of
-        a media item rendered with `opts`. Cached; shared by bg + image widgets."""
+    def _media_clip(self, media_id: str, opts: RenderOptions, key: tuple) -> tuple | None:
+        """A media item rendered with `opts`: (images, durations in ms, how long it all
+        takes), or None if it's gone. Cached; shared by bg + image widgets."""
         cached = self._media_cache.get(key)
         if cached is None:
             # Viewport (window) modes need native pixels; fit modes only ever
             # shrink to the tile, so a working-size cap keeps decode/render cheap.
             max_side = None if opts.window is not None else 512
             src = self._source_frames(media_id, max_side)
-            if not src:
+            if not src or not src[0]:
                 return None
             src_images, durations = src
             try:
@@ -1427,14 +1701,15 @@ class SceneRunner:
             if len(self._media_cache) > 16:  # bound the cache
                 self._media_cache.pop(next(iter(self._media_cache)))
             self._media_cache[key] = cached
-        images, durations, total = cached
+        return cached
+
+    def _clip_frame(self, clip: tuple, at_ms=None) -> Image.Image:
+        """The picture of an animation that's due by wall-clock, or at `at_ms`."""
+        images, durations, total = clip
         if len(images) <= 1:
-            return images[0] if images else None
-        # This media is animated — let the compositor tick fast enough for it.
-        positive = [d for d in durations if d and d > 0]
-        mn = min(positive) if positive else 100
-        self._min_frame_ms = mn if self._min_frame_ms is None else min(self._min_frame_ms, mn)
-        self._anim_total = max(self._anim_total, total)
+            return images[0]
+        # It moves — let the compositor tick fast enough for it.
+        self._note_anim(min((d for d in durations if d and d > 0), default=100), total)
         t = (at_ms if at_ms is not None else time.monotonic() * 1000) % total
         acc = 0
         for i, d in enumerate(durations):

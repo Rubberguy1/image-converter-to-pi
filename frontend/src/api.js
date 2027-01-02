@@ -36,6 +36,13 @@ async function blobUrl(path, method, body) {
   return URL.createObjectURL(await resp.blob());
 }
 
+// POST for a message to the engine; null if there's nothing new.
+async function message(path, body) {
+  const resp = await fetch(apiUrl(path), { method: "POST", ...json(body) });
+  if (!resp.ok) await jsonOrThrow(resp);
+  return resp.status === 204 ? null : resp.arrayBuffer();
+}
+
 export const api = {
   status: () => get("/api/status"),
 
@@ -86,6 +93,9 @@ export const api = {
 
   scenePreviewUrl: (scene, music = false) =>
     blobUrl(`/api/scene/preview${music ? "?music=1" : ""}`, "POST", scene),
+
+  // Describes a scene, for a preview that the browser plays (engine/preview.js).
+  scenePlan: (request) => message("/api/scene/plan", request),
 
   // Live audio levels (0..1 per band) for the music-mode waveform.
   pushMusicLevels: (bands) => send("/api/music/levels", "POST", { bands }),
@@ -167,6 +177,8 @@ export const api = {
     form.append("view", view);
     return fetch(apiUrl("/api/worlds/sample"), { method: "POST", body: form }).then(jsonOrThrow);
   },
+  // The starter village: a map + people with routines, saved as a scene to load.
+  addVillage: () => send("/api/worlds/village", "POST"),
   getWorld: (id) => get(`/api/worlds/${id}`),
   deleteWorld: (id) => send(`/api/worlds/${id}`, "DELETE"),
   worldOverviewUrl: (id, v = 0) => apiUrl(`/api/worlds/${id}/overview?v=${v}`),

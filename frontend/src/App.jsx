@@ -4,6 +4,7 @@ import Gallery from "./components/Gallery.jsx";
 import SpritesPanel from "./components/SpritesPanel.jsx";
 import WorldsPanel from "./components/WorldsPanel.jsx";
 import SpriteStudio from "./components/studio/SpriteStudio.jsx";
+import LivePanel from "./components/LivePanel.jsx";
 import MusicPanel from "./components/MusicPanel.jsx";
 import WledPanel from "./components/WledPanel.jsx";
 import ScreenMirror from "./components/ScreenMirror.jsx";
@@ -111,6 +112,19 @@ export default function App() {
 
   const sc = useScene(showToast, refreshStatus, items, status);
   const isMobile = useIsMobile();
+
+  // The starter village is saved as a scene; open it unless that would throw
+  // away edits you want to keep.
+  const openVillage = async () => {
+    try {
+      const { scene } = await api.addVillage();
+      await Promise.all([refreshWorlds(), refreshSprites(), sc.refreshSaved()]);
+      if (!sc.dirty || window.confirm(`Open "${scene}" and discard your unsaved changes?`)) await sc.loadNamed(scene);
+      else showToast(`"${scene}" is in your saved scenes`);
+    } catch (e) {
+      showToast(`Could not add the village: ${e.message}`, true);
+    }
+  };
 
   // Undo / redo for scene edits (ignored while typing in a field).
   useEffect(() => {
@@ -259,6 +273,7 @@ export default function App() {
           refreshSprites={refreshSprites}
           worlds={worlds}
           refreshWorlds={refreshWorlds}
+          openVillage={openVillage}
           studioId={studioId}
           setStudioId={setStudioId}
         />
@@ -301,6 +316,13 @@ export default function App() {
           </button>
         )}
 
+        <HeaderDropdown label="📺 Live" title="See what's on the panel right now">
+          <h3>📺 On the panel now</h3>
+          <div className="live-view">
+            <LivePanel />
+            <p className="field-hint">{status.now_showing.label}</p>
+          </div>
+        </HeaderDropdown>
         <HeaderDropdown label="🎵 Music" title="Music sync" badge={status.music.enabled}>
           <MusicPanel music={status.music} onChanged={refreshStatus} onToast={showToast} />
         </HeaderDropdown>
@@ -378,6 +400,7 @@ export default function App() {
                 onAddWorld={(w) => {
                   if (sc.addWorld(w, dims.cols, dims.rows)) showToast(`Added "${w.name}" — now set sprites to "On world"`);
                 }}
+                onOpenVillage={openVillage}
                 onChanged={refreshWorlds}
                 onToast={showToast}
               />

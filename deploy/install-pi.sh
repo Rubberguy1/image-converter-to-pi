@@ -62,11 +62,13 @@ if [ "$BACKEND_ONLY" -eq 1 ]; then
   rm -rf "$FRONTEND_DIR/dist"
   echo "    Marked backend-only. Run the frontend elsewhere (Docker / dev server)"
   echo "    pointed at this Pi. See docs/DEPLOYMENT.md."
+elif echo "==> Web app" && bash "$PROJECT_DIR/deploy/get-ui.sh"; then
+  :
 elif command -v npm >/dev/null 2>&1; then
-  echo "==> Build frontend"
+  echo "    building it here"
   (cd "$FRONTEND_DIR" && npm install && npm run build)
 else
-  echo "==> npm not found — skipping frontend build."
+  echo "    and npm not found to build it with — skipping."
   echo "    Either install Node 20 and re-run, copy frontend/dist here, or run the"
   echo "    frontend elsewhere (docs/DEPLOYMENT.md)."
 fi

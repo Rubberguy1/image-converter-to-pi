@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { clamp } from "./Resizer.jsx";
 import { MUSIC_PROVIDERS } from "./SceneControls.jsx";
 import Icon from "./Icon.jsx";
+import ScenePreview from "./ScenePreview.jsx";
 
 const CORNERS = ["nw", "ne", "sw", "se"];
 const EDGES = ["n", "s", "w", "e"];
@@ -22,7 +23,7 @@ function widgetBox(w, def) {
   return { x: w.x, y: w.y, w: Math.max(1, cw || def.w), h: Math.max(1, ch || def.h) };
 }
 
-// The center edit area: a live server-rendered preview of the scene with the
+// The center edit area: a live preview of the scene with the
 // pixel grid, per-widget selection boxes, corner resize handles, and a
 // right-click context menu.
 export default function SceneCanvas({ sc, cols, rows, music, media, sprites }) {
@@ -457,7 +458,7 @@ export default function SceneCanvas({ sc, cols, rows, music, media, sprites }) {
         </span>
       </div>
       <div className="scene-canvas" ref={ref} style={{ "--panel-aspect": cols / rows }}>
-        {sc.previewUrl && <img className="scene-bg" src={sc.previewUrl} alt="scene" />}
+        <ScenePreview preview={sc.preview} className="scene-bg" alt="scene" />
         <div
           className="pixel-grid"
           style={{ backgroundSize: `calc(100% / ${cols}) calc(100% / ${rows})` }}

@@ -1,0 +1,31 @@
+# Its own workspace, apart from the desktop Sprite Studio next door: the Pi's program
+# stays small, with a short list of dependencies and its own build settings.
+[workspace]
+resolver = "3"
+members = ["draw", "daemon", "web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license-file = "../../LICENSE"
+publish = false
+
+[workspace.dependencies]
+pixel-draw = { path = "draw" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# No panic = "abort": the panel has to be switched off properly on the way out, or
+# one row of LEDs stays lit at full brightness.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# What the browser has to download.
+[profile.web]
+inherits = "release"
+lto = "fat"
+panic = "abort"
+opt-level = "s"

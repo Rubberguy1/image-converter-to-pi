@@ -3,7 +3,7 @@
 Accepted: one JSON map (.tmj, or .json with "type": "map"), its tilesets
 embedded or external (.tsj), and their PNG images. See docs/WORLDS.md for the
 conventions (view, wrap_x/wrap_y, `above` layers, `collision`, spots/spawns/
-paths/shots). The zip is untrusted input: sizes, entry counts and every path
+paths/shots/lights). The zip is untrusted input: sizes, entry counts and every path
 reference are checked before anything is read.
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import posixpath
+import re
 import zipfile
 
 from PIL import Image
@@ -24,6 +25,7 @@ MAX_TILESETS = 16
 MAX_TILESET_PIXELS = 4096 * 4096   # summed over all tilesets (each is decoded to RGBA to render)
 MAX_CELLS = 256 * 256
 MAX_TILE_LAYERS = 16
+MAX_LIGHTS = 256
 FLIP_MASK = 0x80000000 | 0x40000000 | 0x20000000
 _READABLE = (".tmj", ".json", ".tsj", ".png")
 
@@ -34,6 +36,24 @@ class WorldImportError(ValueError):
 
 def _props(obj: dict) -> dict:
     return {p.get("name"): p.get("value") for p in obj.get("properties") or [] if isinstance(p, dict)}
+
+
+def _light(o: dict) -> dict:
+    """An object with class `light`: a point is a lamp, a rectangle is a lit
+    window. See ambience.py for how they're drawn."""
+    p = _props(o)
+    color = str(p.get("color") or "").lstrip("#")
+    color = color[-6:]  # Tiled writes colours as #AARRGGBB
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", color):
+        color = "FFC36B"
+    try:
+        radius = float(p.get("radius") or 22)
+    except (TypeError, ValueError):
+        radius = 22.0
+    return {"x": float(o.get("x") or 0), "y": float(o.get("y") or 0),
+            "w": max(0.0, float(o.get("width") or 0)), "h": max(0.0, float(o.get("height") or 0)),
+            "radius": max(2.0, min(96.0, radius)), "color": f"#{color.upper()}",
+            "hours": str(p.get("hours") or "")[:16]}
 
 
 def _resolve(referrer: str, ref: str) -> str:
@@ -174,7 +194,7 @@ def _import(data: bytes) -> tuple[dict, dict[str, bytes]]:
     # --- layers ---
     n = cols * rows
     layers, solid = [], [0] * n
-    spots, spawns, paths, shots = {}, {}, {}, {}
+    spots, spawns, paths, shots, lights = {}, {}, {}, {}, []
     for layer in _flatten_layers(m.get("layers")):
         props = _props(layer)
         if layer.get("type") == "tilelayer":
@@ -197,9 +217,14 @@ def _import(data: bytes) -> tuple[dict, dict[str, bytes]]:
         elif layer.get("type") == "objectgroup":
             for o in layer.get("objects") or []:
                 name = str(o.get("name") or "").strip()
+                kind = str(o.get("class") or o.get("type") or "").lower()
+                if kind == "light":  # lights don't need names
+                    if len(lights) >= MAX_LIGHTS:
+                        raise WorldImportError(f"too many lights (max {MAX_LIGHTS})")
+                    lights.append(_light(o))
+                    continue
                 if not name:
                     continue
-                kind = str(o.get("class") or o.get("type") or "").lower()
                 x, y = float(o.get("x") or 0), float(o.get("y") or 0)
                 if o.get("polyline") or o.get("polygon"):
                     pts = o.get("polyline") or o.get("polygon")
@@ -220,6 +245,6 @@ def _import(data: bytes) -> tuple[dict, dict[str, bytes]]:
         "wrap_x": bool(mp.get("wrap_x")), "wrap_y": bool(mp.get("wrap_y")),
         "tile_w": tw, "tile_h": th, "cols": cols, "rows": rows,
         "tilesets": tilesets, "layers": layers, "solid": solid,
-        "spots": spots, "spawns": spawns, "paths": paths, "shots": shots,
+        "spots": spots, "spawns": spawns, "paths": paths, "shots": shots, "lights": lights,
     }
     return world, images

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Union
 
@@ -347,6 +348,19 @@ _PANEL_MAX_BITS = 11        # rgbmatrix default; treat as the "full" reference
 _PANEL_GAMMA = 2.2          # approximates the library's luminance correction
 
 
+@lru_cache(maxsize=16)
+def _bit_depth_table(bits: int, gamma: float) -> list[int]:
+    levels = (1 << bits) - 1
+    lut = []
+    for i in range(256):
+        v = i / 255.0
+        linear = v ** gamma                      # decode to linear light output
+        quantised = round(linear * levels) / levels  # snap to available PWM steps
+        out = quantised ** (1.0 / gamma)         # re-encode for display
+        lut.append(round(out * 255))
+    return lut * 3
+
+
 def simulate_bit_depth(image: Image.Image, bits: int, gamma: float = _PANEL_GAMMA) -> Image.Image:
     """Approximate how the panel's PWM colour depth looks at `bits` bits/channel.
 
@@ -360,18 +374,9 @@ def simulate_bit_depth(image: Image.Image, bits: int, gamma: float = _PANEL_GAMM
     bits = int(bits)
     if bits >= _PANEL_MAX_BITS:
         return image
-    bits = max(1, bits)
-    levels = (1 << bits) - 1
-    lut = []
-    for i in range(256):
-        v = i / 255.0
-        linear = v ** gamma                      # decode to linear light output
-        quantised = round(linear * levels) / levels  # snap to available PWM steps
-        out = quantised ** (1.0 / gamma)         # re-encode for display
-        lut.append(round(out * 255))
     if image.mode != "RGB":
         image = image.convert("RGB")
-    return image.point(lut * 3)
+    return image.point(_bit_depth_table(max(1, bits), gamma))
 
 
 def make_thumbnail(source: Path | str, size: int = 128) -> Image.Image:

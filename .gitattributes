@@ -12,3 +12,4 @@
 *.webp binary
 *.bmp binary
 *.ico binary
+*.wasm binary

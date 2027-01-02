@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..config import settings
 from .base import MatrixDisplay
-from .layout import identify_frame, remap
+from .layout import identify_frame, remap, safe_wiring
 
 log = logging.getLogger(__name__)
 
@@ -46,23 +46,15 @@ class RGBMatrixDriver(MatrixDisplay):
     def __init__(self) -> None:
         mod, backend = _load_module(settings.matrix_backend)
         self.backend = backend
+        self.unsupported = []
 
         options = mod.RGBMatrixOptions()
         options.rows = settings.matrix_panel_rows       # per-panel height
         options.cols = settings.matrix_panel_cols       # per-panel width
         # Physical wiring: chain length × parallel outputs (not the logical wall).
-        chain, par = settings.chain_length, settings.parallel_chains
-        # The Adafruit HAT/Bonnet only wires ONE chain; requesting parallel>1
-        # makes the library abort() and crash-loops the service. Clamp to a valid
-        # config so a mis-set panel count can't brick the app — the web UI stays
-        # up so it can be corrected.
-        if backend == "hardware" and par > 1 and "adafruit-hat" in settings.matrix_hardware_mapping:
-            log.warning(
-                "GPIO mapping '%s' supports only 1 parallel chain — forcing "
-                "parallel=1, chain=%d. Wire the panels as one daisy chain, or set "
-                "a parallel-capable mapping.", settings.matrix_hardware_mapping, settings.total_panels,
-            )
-            par, chain = 1, settings.total_panels
+        chain, par = (
+            safe_wiring(settings) if backend == "hardware" else (settings.chain_length, settings.parallel_chains)
+        )
         self._chain, self._parallel = chain, par
         options.chain_length = chain
         options.parallel = par
@@ -76,6 +68,18 @@ class RGBMatrixDriver(MatrixDisplay):
             options.pwm_bits = settings.matrix_pwm_bits
             options.pwm_lsb_nanoseconds = settings.matrix_pwm_lsb_nanoseconds
             options.limit_refresh_rate_hz = settings.matrix_limit_refresh_rate_hz
+            for name, value, default in (
+                ("pwm_dither_bits", settings.matrix_pwm_dither_bits, 0),
+                ("slowdown_data", settings.matrix_slowdown_data, -1),
+                ("slowdown_clock", settings.matrix_slowdown_clock, -1),
+            ):
+                if value == default:
+                    continue
+                try:
+                    setattr(options, name, value)
+                except AttributeError:  # a matrix library from before this setting
+                    self.unsupported.append(f"matrix_{name}")
+                    log.warning("the installed rpi-rgb-led-matrix has no %s; update it to use this setting", name)
             # Diagnostic: MATRIX_SHOW_REFRESH=1 makes the library print the live
             # refresh rate (Hz) to the log so you can see the real panel timing.
             if os.environ.get("MATRIX_SHOW_REFRESH", "").lower() in ("1", "true", "yes"):

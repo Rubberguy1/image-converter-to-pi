@@ -112,7 +112,7 @@ Elsewhere:
       "cps": 18, "hold": 1.5,            // typewriter chars/second; seconds the finished bubble lingers
       "radius": 2,                       // corner rounding in px (0 = square)
       "tail": "auto", "tail_at": null,   // tail edge: auto | left | right | top | bottom | none; 0..1 along it (null = aim at sprite)
-      "sample": "Hi!"                    // shown only in the editor preview
+      "sample": "Hi!"                    // shown only in the editor preview (in a world: while selected)
     }
   }
 }

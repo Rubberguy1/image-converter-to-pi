@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -31,6 +32,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .. import storage
 from ..config import DATA_DIR
 
 log = logging.getLogger(__name__)
@@ -139,7 +141,7 @@ class Clip:
 
     @property
     def period_ms(self) -> float:
-        return sum(self.frame_ms(i) for i in range(len(self.frames)))
+        return math.fsum(self.frame_ms(i) for i in range(len(self.frames)))  # the same on every Python version
 
     @property
     def min_frame_ms(self) -> float:
@@ -457,9 +459,7 @@ class SpriteStore:
 
     def _save_locked(self) -> None:
         payload = {"items": [self._raw(sp) for sp in self._items.values()]}
-        tmp = _INDEX_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(_INDEX_PATH)
+        storage.save(_INDEX_PATH, json.dumps(payload, indent=2))
 
     @staticmethod
     def _raw(sp: Sprite) -> dict:

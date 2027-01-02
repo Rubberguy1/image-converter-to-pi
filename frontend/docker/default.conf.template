@@ -14,7 +14,7 @@ server {
     index  index.html;
 
     # Everything under /api goes to the Pi (JSON, image previews, and the
-    # /api/stream/ws mirror WebSocket — hence the Upgrade headers).
+    # /api/stream/ws and /api/display/live WebSockets — hence the Upgrade headers).
     # PI_SCHEME is http by default; set it to https when the Pi serves TLS
     # (deploy/enable-https.sh). proxy_ssl_verify is off because the Pi uses a
     # self-signed / locally-trusted cert the container has no reason to validate.

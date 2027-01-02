@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { api } from "../api.js";
 import AudioLevels from "./AudioLevels.jsx";
+import LivePanel from "./LivePanel.jsx";
 
 const PROVIDERS = [
   { value: "none", label: "Off" },
@@ -87,16 +88,8 @@ export default function MusicPanel({ music, onChanged, onToast }) {
 
       {music.enabled && music.playing && music.owns_panel && (
         <div className="preview-box">
-          <span className="preview-label">Live panel (64×64)</span>
-          <img
-            className="panel-preview"
-            // key changes per track / spin toggle so the GIF reloads; it then
-            // loops on its own, mirroring the panel.
-            src={`/api/display/current?k=${encodeURIComponent(
-              `${music.title}|${music.album}|${music.spin}`
-            )}`}
-            alt="live panel"
-          />
+          <span className="preview-label">Live panel</span>
+          <LivePanel />
         </div>
       )}
 

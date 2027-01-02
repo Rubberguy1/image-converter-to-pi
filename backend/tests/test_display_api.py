@@ -13,7 +13,7 @@ import app.scene.runner as runner_mod
 from app.api.routes import router
 from app.display.player import Player
 from app.imaging import Frame
-from app.scene.model import Background, Scene
+from app.scene.model import Background, Scene, Widget
 from app.scene.runner import SceneRunner
 
 
@@ -85,12 +85,19 @@ def test_sleep_and_wake_bring_back_what_was_showing(pi):
 
 
 def test_clear_while_the_weather_is_being_fetched(pi, monkeypatch):
-    async def slow_weather():
-        await asyncio.sleep(0.03)
+    fetches = []
 
-    monkeypatch.setattr(pi.scene, "_maybe_refresh_weather", slow_weather)
+    async def slow_fetch(lat, lon):
+        fetches.append("started")
+        await asyncio.sleep(0.03)
+        fetches.append("done")
+
+    monkeypatch.setattr(pi.scene, "_fetch_weather", slow_fetch)
+    pi.scene._settings.weather_lat = pi.scene._settings.weather_lon = 1.0
+    pi.scene.scene.widgets.append(Widget(id="w", type="weather"))
     pi.scene.set_enabled(True)
-    run_scene(pi, lambda: pi.scene.set_enabled(False), lambda: None)
+    run_scene(pi, lambda: (pi.scene.set_enabled(False), fetches.append("off")), lambda: None)
+    assert fetches == ["started", "off", "done"]
     assert showing(pi) == "idle"
 
 

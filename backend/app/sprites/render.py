@@ -232,6 +232,18 @@ def _tail_side_for_box(box, anchor) -> str:
     return "left"
 
 
+def _rounded(d: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: int, r: int, fill, outline=None) -> None:
+    if r <= 0:
+        d.rectangle([x0, y0, x1, y1], fill=fill, outline=outline)
+        return
+    d.rounded_rectangle([x0, y0, x1, y1], radius=r, fill=fill, outline=outline)
+    if x1 - x0 == 2 * r + 2:  # Pillow leaves out the one column between the corners
+        x = x0 + r + 1
+        d.line([(x, y0), (x, y1)], fill=fill)
+        if outline is not None:
+            d.point([(x, y0), (x, y1)], fill=outline)
+
+
 def draw_bubble(
     base: Image.Image,
     text: str,
@@ -334,10 +346,7 @@ def draw_bubble(
     # --- the balloon: a rounded rectangle ---
     r = max(0, min(int(radius), (min(bw, bh) - 1) // 2))
     d = ImageDraw.Draw(base)
-    if r > 0:
-        d.rounded_rectangle([bx, by, bx + bw - 1, by + bh - 1], radius=r, fill=fill, outline=border)
-    else:
-        d.rectangle([bx, by, bx + bw - 1, by + bh - 1], fill=fill, outline=border)
+    _rounded(d, bx, by, bx + bw - 1, by + bh - 1, r, fill, border)
 
     # --- the tail: which edge, and where along it ---
     edge = (tail or "auto").lower()
@@ -383,9 +392,5 @@ def draw_bubble(
         if ln:
             font.draw(inner, _PAD, (ty0 - by - 1) + i * line_h, ln, fg, scale)
     mask = Image.new("L", (iw, ih), 0)
-    md = ImageDraw.Draw(mask)
-    if r > 1:
-        md.rounded_rectangle([0, 0, iw - 1, ih - 1], radius=r - 1, fill=255)
-    else:
-        md.rectangle([0, 0, iw - 1, ih - 1], fill=255)
+    _rounded(ImageDraw.Draw(mask), 0, 0, iw - 1, ih - 1, max(0, r - 1), 255)
     base.paste(inner, (bx + 1, by + 1), mask)

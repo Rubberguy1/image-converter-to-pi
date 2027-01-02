@@ -102,7 +102,8 @@ across **parallel chains** rather than one long chain.
 | 8+     | multiple zoned supplies | Consider Colorlight receiver cards + sender for big walls |
 
 For multiple supplies: **common all grounds**, keep each supply's 5V to its own
-zone. Pi 4 wants `MATRIX_GPIO_SLOWDOWN=3–4` and benefits from `isolcpus=3`. The app
+zone. Pi 4 wants `MATRIX_GPIO_SLOWDOWN=3–4` and benefits from a core of its own
+(`deploy/tune-pi.sh`). The app
 scales via the **Settings → Panel** menu (or `MATRIX_PANELS_WIDE` /
 `MATRIX_PANELS_TALL`) — total resolution is derived from the panel counts.
 

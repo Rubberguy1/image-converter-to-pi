@@ -24,6 +24,7 @@ try:
 except ImportError:  # keeps the app running if the dep isn't installed yet
     discord = None
 
+from .. import storage
 from ..config import DATA_DIR
 
 log = logging.getLogger(__name__)
@@ -109,6 +110,30 @@ class DiscordBridge:
                 pass
 
     async def _run(self) -> None:
+        """Stay connected. discord.py reconnects by itself once it has been online,
+        but gives up if the first try fails, as it does when the panel starts
+        before the wifi. Only a problem with the bot itself is final."""
+        wait = 5
+        while True:
+            try:
+                await self._connect()
+                return  # closed on purpose
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._connected = False
+                self._error = f"{type(exc).__name__}: {exc}"
+                log.warning("discord: %s", self._error)
+                if isinstance(exc, (discord.LoginFailure, discord.PrivilegedIntentsRequired)):
+                    return
+            try:
+                await self._client.close()
+            except Exception:
+                pass
+            await asyncio.sleep(wait)
+            wait = min(60, wait * 2)
+
+    async def _connect(self) -> None:
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
@@ -137,14 +162,7 @@ class DiscordBridge:
             except Exception:
                 log.exception("discord: message handling failed")
 
-        try:
-            await client.start(self._cfg.token)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # LoginFailure, PrivilegedIntentsRequired, network…
-            self._connected = False
-            self._error = f"{type(exc).__name__}: {exc}"
-            log.warning("discord: %s", self._error)
+        await client.start(self._cfg.token)
 
     # --- events ---
     def _handle(self, message) -> None:
@@ -220,7 +238,7 @@ class DiscordBridge:
         if patch.get("max_length") is not None:
             c.max_length = max(20, min(400, int(patch["max_length"])))
         try:
-            CONFIG_FILE.write_text(json.dumps(asdict(c), indent=2))
+            storage.save(CONFIG_FILE, json.dumps(asdict(c), indent=2))
         except Exception as exc:
             log.warning("could not persist discord settings: %s", exc)
         # Apply: (re)connect with the new token/state.

@@ -54,7 +54,7 @@ frontend build**. Confirm it's up: `curl http://raspberrypi.local:8000/api/statu
 ### 2. Elsewhere — run the frontend. Pick one:
 
 **A) Docker (recommended).** A container serves the UI and reverse-proxies
-`/api` (and the screen-mirror WebSocket) to your Pi — so the browser only ever
+`/api` (and its WebSockets) to your Pi — so the browser only ever
 talks to the container (same origin: **no CORS, no HTTPS/mixed-content issues**).
 
 ```bash
@@ -92,7 +92,7 @@ Change or clear the backend later from the **🖧 chip** in the header.
 |---|---|---|
 | Browser talks to | the proxy (same origin) | the Pi directly (cross-origin) |
 | CORS | not involved | backend already allows all origins |
-| Screen mirror WS | proxied — just works | connects to the Pi directly |
+| WebSockets (screen mirror, live view) | proxied — just works | connects to the Pi directly |
 | HTTPS / mixed content | not an issue | frontend-HTTPS + Pi-HTTP is blocked by browsers |
 
 **Prefer the reverse-proxy (Docker) approach** unless you specifically need a
@@ -232,8 +232,8 @@ gains a login, those details live in the browser the same way.
 `deploy/update.sh` is **deployment-aware** — run the *same* command on any host
 and it does only the right work by detecting what runs there:
 
-- **On the Pi** (backend host): pulls, reinstalls deps if changed, rebuilds the
-  on-Pi UI (unless `--backend-only` / `.backend-only`), and restarts the service
+- **On the Pi** (backend host): pulls, reinstalls deps if changed, updates the
+  on-Pi UI, ready-made from GitHub if possible and built here otherwise (unless `--backend-only` / `.backend-only`), and restarts the service
   if the backend changed. This is also what the web UI's **Update** button runs.
 - **On the NAS/server** (Docker frontend host): pulls, then `docker compose up -d
   --build` to rebuild the container — but only if the frontend or compose file

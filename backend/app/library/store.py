@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .. import storage
 from ..config import DATA_DIR, MEDIA_DIR
 from ..imaging import CropRect, RenderOptions, make_thumbnail
 
@@ -103,9 +104,7 @@ class LibraryStore:
 
     def _save_locked(self) -> None:
         payload = {"items": [it.to_json() for it in self._items.values()]}
-        tmp = _INDEX_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(_INDEX_PATH)
+        storage.save(_INDEX_PATH, json.dumps(payload, indent=2))
 
     # --- queries ---
     def list(self) -> list[MediaItem]:
@@ -123,7 +122,7 @@ class LibraryStore:
         item_dir = MEDIA_DIR / media_id
         item_dir.mkdir(parents=True, exist_ok=True)
         original = item_dir / f"original.{ext}"
-        original.write_bytes(data)
+        storage.save(original, data)
 
         # Validate it is a real image and capture metadata.
         with Image.open(original) as img:

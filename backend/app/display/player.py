@@ -12,9 +12,12 @@ current frame's duration.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from PIL import Image
@@ -22,7 +25,9 @@ from PIL import Image
 # While a notification overlay is up we re-composite at this rate so it animates
 # smoothly over whatever's underneath.
 _OVERLAY_TICK = 1.0 / 30.0
+_WATCH_TICK = 1.0 / 60.0  # how often a viewer looks for a new picture
 
+from ..config import settings
 from ..imaging import Frame
 from ..matrix import MatrixDisplay
 
@@ -52,8 +57,9 @@ class Player:
         # Live screen-mirror frame (highest content priority below sleep). Each
         # streamed frame replaces the previous one in place.
         self._live: Image.Image | None = None
-        # Composited custom-scene frame (dashboard). Below live, above music.
-        self._scene: Image.Image | None = None
+        # The custom scene: a composited frame, or a plan for the engine to play
+        # (scene/plan.py). Below live, above music.
+        self._scene = None
         # When music mode is on, the panel is dedicated to album art: the manual
         # image is suppressed entirely (blank between tracks), not used as a
         # fallback. Turning it off returns control to the manual selection.
@@ -69,6 +75,8 @@ class Player:
         # content is showing; the NotificationManager pushes/clears it. Above all
         # content, below sleep/identify.
         self._overlay: Image.Image | None = None
+        # What's on the panel, unless the display does that by itself. None: nothing.
+        self._picture: Image.Image | None = None
 
         self._gen = 0
         self._thread = threading.Thread(target=self._run, name="player", daemon=True)
@@ -205,11 +213,19 @@ class Player:
             self._gen += 1
         self._wake.set()
 
-    def set_scene(self, image: Image.Image) -> None:
-        """Show a composited custom-scene frame (dashboard)."""
+    def plays_scenes(self) -> bool:
+        """Does set_scene take a plan (scene/plan.py)?"""
+        return self._matrix.plays_scenes
+
+    def scene_status(self) -> dict | None:
+        """What's going on in the scene that the engine plays, as of a moment ago."""
+        return self._matrix.scene_status()
+
+    def set_scene(self, scene) -> None:
+        """Show a composited custom-scene frame (dashboard), or a plan of one."""
         with self._lock:
             starting = self._scene is None
-            self._scene = image
+            self._scene = scene
             if starting:
                 self._gen += 1
         self._wake.set()
@@ -243,11 +259,14 @@ class Player:
     def current_frames(self) -> list[Frame]:
         """A snapshot of the frames currently on the panel (empty if blank), so
         the UI can mirror the live output. Includes the notification overlay so
-        the mirror shows what the panel really shows."""
+        the mirror shows what the panel really shows. May wait a moment for the
+        engine, so not for the event loop."""
         with self._lock:
             frames, _ = self._effective_locked()
             overlay = self._overlay if not self._asleep else None
-            frames = list(frames)
+        if not isinstance(frames, list):
+            image = self._matrix.picture()  # only the engine knows
+            return [Frame(image)] if image else []
         if overlay is None:
             return frames
         if not frames:
@@ -260,6 +279,21 @@ class Player:
             im.paste(overlay, (0, 0), overlay)
             out.append(Frame(im, f.duration_ms))
         return out
+
+    async def watch(self) -> AsyncIterator[Image.Image]:
+        """What's on the panel now, and then each new picture, as soon as the last one is
+        dealt with (so a slow viewer misses some). While the panels show their numbers, it
+        stays with what was there before."""
+        if (pictures := self._matrix.watch()) is not None:
+            async with aclosing(pictures):
+                async for picture in pictures:
+                    yield picture
+        seen = self  # something it never is
+        while True:
+            if (picture := self._picture) is not seen:
+                seen = picture
+                yield picture if picture is not None else Image.new("RGB", settings.content_size)
+            await asyncio.sleep(_WATCH_TICK)
 
     def now_showing(self) -> NowShowing:
         with self._lock:
@@ -274,12 +308,14 @@ class Player:
 
     # --- internals ---
     def _effective_locked(self):
+        """(frames, or a plan for the engine; what that is)"""
         if self._asleep:
             return [], ("off", "Panel asleep", None)
         if self._live is not None:
             return [Frame(self._live)], ("live", "Screen mirror", None)
         if self._scene is not None:
-            return [Frame(self._scene)], ("scene", "Custom scene", None)
+            scene = [Frame(self._scene)] if isinstance(self._scene, Image.Image) else self._scene
+            return scene, ("scene", "Custom scene", None)
         if self._music is not None:
             return self._music, self._music_meta
         if self._music_mode:
@@ -307,6 +343,16 @@ class Player:
                 self._wait(0.5)
                 continue
 
+            try:
+                if self._matrix.show(frames, overlay):
+                    self._wait(0.5)  # it does the rest; just poll for changes
+                    continue
+            except Exception:
+                log.exception("matrix render failed")
+            if not isinstance(frames, list):
+                self._wait(0.5)  # a plan is only for the engine; the runner will notice
+                continue
+
             if gen != seen_gen:
                 seen_gen = gen
                 idx = 0
@@ -321,6 +367,7 @@ class Player:
                     self._wait(_OVERLAY_TICK)
                 else:
                     self._matrix.clear()
+                    self._picture = None
                     self._wait(0.25)
                 continue
 
@@ -349,6 +396,7 @@ class Player:
     def _render(self, image: Image.Image) -> None:
         try:
             self._matrix.set_image(image)
+            self._picture = image
         except Exception:  # never let a render error kill the loop
             log.exception("matrix render failed")
 

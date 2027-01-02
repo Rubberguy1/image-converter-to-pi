@@ -7,6 +7,7 @@ imports a hardware-specific module.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 
 from PIL import Image
 
@@ -14,7 +15,33 @@ from PIL import Image
 class MatrixDisplay(ABC):
     width: int
     height: int
-    backend: str  # "hardware" | "emulator" — for status reporting
+    backend: str  # "hardware" | "emulator" | "engine" — for status reporting
+    unsupported: list[str] = []  # settings in use that the installed library is too old for
+
+    plays_scenes: bool = False  # can `show` take a ScenePlan (scene/plan.py)?
+
+    def show(self, frames, overlay: Image.Image | None) -> bool:
+        """For a display that plays animations and lays the notification over them by
+        itself: here's everything (no frames: blank; or a plan of a scene). False if it
+        can't, then it gets the finished pictures one by one."""
+        return False
+
+    def picture(self) -> Image.Image | None:
+        """What's on a display that plays scenes, if it can tell. May take a moment."""
+        return None
+
+    def watch(self) -> AsyncIterator[Image.Image] | None:
+        """For a display that decides by itself when its picture changes: each new one, as
+        soon as the last one is dealt with."""
+        return None
+
+    def scene_status(self) -> dict | None:
+        """What's going on in the scene it plays."""
+        return None
+
+    def status(self) -> dict | None:
+        """How the display is doing, if it can tell."""
+        return None
 
     @abstractmethod
     def set_image(self, image: Image.Image) -> None:

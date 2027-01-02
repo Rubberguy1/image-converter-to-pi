@@ -42,8 +42,6 @@ list. Bold ones were checked twice.
   (`extension/background.js`).
 - 🟢 Screen mirroring freezes when its tab is in the background (`ScreenMirror.jsx`).
 - 🟢 The arrow keys stop working after a click on the scene canvas (`SceneCanvas.jsx`).
-- 🟢 Scene previews can arrive out of order and cost the Pi more than they need to
-  (`useScene.js`).
 - 🟢 Number fields in the scene, notification and game-server panels fight typing (the
   Sprite Studio's `NumInput.jsx` doesn't: use it there too).
 - 🟢 Losing the Pi shows nothing; the header's brightness ignores the keyboard; on the
@@ -88,6 +86,13 @@ list. Bold ones were checked twice.
   - Pi 4 emulates these systems at full speed easily; the panel side is the limit.
   - Integrate loosely: the web app could offer a "launch arcade mode" button that
     stops the display service and starts the emulator, sharing panel settings.
+
+## Performance
+
+- 🔴 **Native engine and a dedicated SD card image.** Smoother motion, quicker boot,
+  updates that can't break the panel. The engine can be tried
+  ([how](PI_SETUP.md#trying-the-engine)) and plays worlds and sprites. Design and progress:
+  [performance architecture](superpowers/specs/2026-12-31-performance-architecture.md).
 
 ## Music sync
 
@@ -152,11 +157,14 @@ list. Bold ones were checked twice.
 - True-circle spinning disc (correct on non-square panels)
 - Panel-based geometry (panels wide/tall), orientation, and power/PSU estimate
 - Settings menu (panel layout + color/flicker tuning + credentials + WLED), live apply
-- Live panel mirror in the music panel
+- Live view of the panel (📺 Live, the phone's home screen, the music panel): the real
+  picture as it happens, with notifications and everything
 - WLED power sync (panel ↔ lights, HTTP)
 - Screen mirror (browser screen capture → WebSocket → panel, live)
 - Custom scenes: background + placeable clock / text / weather / value widgets,
   composited persistently on the Pi (visual grid editor)
+- Living worlds: a starter village with daily routines, real time, light and
+  weather (see [WORLDS.md](WORLDS.md))
 - Emulator-based dev workflow + `npm run dev` orchestrator + `update.sh`
 - FM6126A / panel-type + GPIO / PWM-LSB / refresh tuning (incl. flicker recipe)
 - systemd service + one-shot Pi installer

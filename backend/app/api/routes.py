@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 from .. import perf, power, settings_store, updater
 from ..config import settings
-from ..display import Player
+from ..display import Player, send_live
 from ..imaging import Frame, render_to_frames, simulate_bit_depth
 from ..library import LibraryStore, MediaItem
 from ..library.store import RenderSettings
@@ -166,6 +166,10 @@ class SettingsUpdate(BaseModel):
     matrix_pwm_bits: int | None = Field(None, ge=1, le=11)
     matrix_pwm_lsb_nanoseconds: int | None = Field(None, ge=50, le=500)
     matrix_limit_refresh_rate_hz: int | None = Field(None, ge=0, le=1000)
+    # The library aborts on values outside these ranges, taking the service down.
+    matrix_pwm_dither_bits: int | None = Field(None, ge=0, le=2)
+    matrix_slowdown_data: int | None = Field(None, ge=-1, le=60)
+    matrix_slowdown_clock: int | None = Field(None, ge=-1, le=60)
     # Music provider credentials / connection details. Blank secret = unchanged.
     plex_base_url: str | None = None
     plex_token: str | None = None
@@ -310,8 +314,13 @@ async def media_preview(
     tile = bool(w and h)
     target = (w, h) if tile else settings.content_size
     opts = body.to_render_settings().to_options(*target)
-    frames = render_to_frames(item.original_path, opts)
-    return _frames_response(frames if tile else _simulate_panel(frames))
+
+    def render():
+        frames = render_to_frames(item.original_path, opts)
+        return _frames_response(frames if tile else _simulate_panel(frames))
+
+    async with _scene(req).preview_lock:  # in order: a slow old preview must not replace a newer one
+        return await asyncio.to_thread(render)
 
 
 @router.put("/media/{media_id}/settings")
@@ -385,12 +394,18 @@ async def display_media(req: Request, media_id: str, body: SettingsIn | None = N
 async def display_current(req: Request):
     """Live mirror of what's on the panel right now (animated GIF if animated,
     e.g. a spinning album disc). 204 when the panel is blank."""
-    frames = _player(req).current_frames()
+    frames = await asyncio.to_thread(_player(req).current_frames)
     if not frames:
         return Response(status_code=204)
-    resp = _frames_response(_simulate_panel(frames))
+    resp = await asyncio.to_thread(lambda: _frames_response(_simulate_panel(frames)))
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+@router.websocket("/display/live")
+async def display_live(ws: WebSocket):
+    """What's on the panel, as it happens (see display/live.py)."""
+    await send_live(ws, ws.app.state.player)
 
 
 @router.post("/brightness")
@@ -577,7 +592,7 @@ async def music_now_playing(body: NowPlayingIn):
 # --- user-editable settings (credentials) ---
 @router.get("/settings")
 async def get_settings(req: Request):
-    return settings_store.public_view()
+    return {**settings_store.public_view(), "matrix_unsupported": req.app.state.matrix.unsupported}
 
 
 _MUSIC_KEYS = {"plex_base_url", "plex_token", "vlc_base_url", "vlc_password",
@@ -770,11 +785,51 @@ async def scene_preview(req: Request, body: dict, music: bool = False):
         scene = Scene.from_json(body)
     except Exception as exc:
         raise HTTPException(400, f"invalid scene: {exc}")
-    t0 = time.perf_counter()
-    resp = _frames_response(runner.render_animation(scene, music_preview=music))
+    async with runner.preview_lock:  # one at a time, so quick edits answer in order
+        t0 = time.perf_counter()
+        frames = await runner.render_animation_live(scene, music_preview=music)
+        resp = await asyncio.to_thread(_frames_response, frames)  # GIF encoding is slow too
     perf.preview.add((time.perf_counter() - t0) * 1000.0)
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+class ScenePlanIn(BaseModel):
+    scene: dict
+    viewer: str = Field("", max_length=64)     # which editor this is
+    selected: str | None = None                # the widget that's being edited
+    music: bool = False                        # show the music view, whatever is playing
+    size: tuple[int, int] | None = None        # of the picture it shows now
+    has: list[str] = Field(default_factory=list, max_length=4096)  # parts it doesn't need again
+    seen: str = ""                             # the last answer's `seen`
+
+
+@router.post("/scene/plan")
+async def scene_plan(req: Request, body: ScenePlanIn):
+    """Describe a (possibly unsaved) scene for a browser that plays the preview itself
+    (see scene/preview.py). 204 when nothing has changed since the last answer, 422 when
+    it has to be /scene/preview instead."""
+    from ..scene import Scene
+    from ..scene.preview import CantPreview
+
+    runner = _scene(req)
+    try:
+        scene = Scene.from_json(body.scene)
+    except Exception as exc:
+        raise HTTPException(400, f"invalid scene: {exc}")
+    packed = "gzip" in req.headers.get("accept-encoding", "")
+    t0 = time.perf_counter()
+    try:
+        message = await runner.previews.describe(
+            scene, body.viewer, body.selected, music=body.music,
+            size=body.size, has=body.has, seen=body.seen, compress=packed)
+    except CantPreview:
+        raise HTTPException(422, "this scene can't be previewed in the browser")
+    perf.preview.add((time.perf_counter() - t0) * 1000.0)
+    if message is None:
+        return Response(status_code=204)
+    headers = {"Cache-Control": "no-store", **({"Content-Encoding": "gzip"} if packed else {})}
+    return Response(message, media_type="application/octet-stream", headers=headers)
 
 
 # --- sprites (the assistant's sprite sheets) ---
@@ -1018,8 +1073,6 @@ def _require_world(req: Request, world_id: str):
 
 
 async def _add_world(req: Request, data: bytes, name: str | None):
-    import asyncio
-
     from ..world import WorldImportError
 
     try:
@@ -1050,6 +1103,33 @@ async def add_sample_world(req: Request, view: str = Form("topdown")):
 
     side = view == "side"
     return await _add_world(req, sample_zip("side" if side else "topdown"), "Sample (side view)" if side else "Sample (top-down)")
+
+
+@router.post("/worlds/village")
+async def add_starter_village(req: Request):
+    """The starter village: a map, a helper and five neighbours with daily
+    routines, saved as a scene ready to load. Asking again returns the one you
+    already have (edits included) instead of making another."""
+    from ..scene import list_scenes, load_named, save_named
+    from ..world import VILLAGE_SCENE, create_village
+
+    runner, worlds = _scene(req), _worlds(req)
+
+    def build() -> tuple[str, bool]:
+        names = list_scenes()
+        for name in names:
+            scene = load_named(name)
+            if scene and any(w.type == "world" and w.config.get("template") == "village" and worlds.get(w.config.get("world_id"))
+                             for w in scene.widgets):
+                return name, False
+        name, n = VILLAGE_SCENE, 2
+        while name in names:  # never overwrite a scene of yours that has the name
+            name, n = f"{VILLAGE_SCENE} {n}", n + 1
+        scene = create_village(worlds, req.app.state.sprites, runner.content_size)
+        return save_named(name, scene), True
+
+    name, created = await asyncio.to_thread(build)
+    return {"scene": name, "created": created}
 
 
 @router.get("/worlds/{world_id}")
@@ -1090,8 +1170,6 @@ async def matrix_identify(req: Request, body: IdentifyIn):
 @router.get("/update")
 async def update_check(req: Request):
     """Current version + whether a newer one is available on the git remote."""
-    import asyncio
-
     return await asyncio.to_thread(updater.check)
 
 
@@ -1112,6 +1190,7 @@ async def perf_metrics(req: Request):
     the key signal: 1.0 per fully-busy core, so ~4.0 saturates a Pi's 4 cores)."""
     snap = perf.snapshot()
     snap["matrix_backend"] = req.app.state.matrix.backend
+    snap["engine"] = req.app.state.matrix.status()
     snap["scene_enabled"] = _scene(req).scene.enabled
     return snap
 
@@ -1128,6 +1207,7 @@ async def status(req: Request):
         "version": updater.current().get("version", "unknown"),
         "matrix": {
             "backend": matrix.backend,
+            "engine": matrix.status(),
             "width": matrix.width,
             "height": matrix.height,
             "brightness": matrix.get_brightness(),
